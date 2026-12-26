@@ -1,0 +1,21 @@
+# Runtime data (contains user CPE credentials & local traffic history)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.iml
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+*.log
+.vscode/

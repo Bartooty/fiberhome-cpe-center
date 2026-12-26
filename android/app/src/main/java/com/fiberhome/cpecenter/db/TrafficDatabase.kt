@@ -1,0 +1,595 @@
+package com.fiberhome.cpecenter.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class TrafficDatabase(context: Context) :
+    SQLiteOpenHelper(context, "cpe_traffic.db", null, 1) {
+
+    companion object {
+        const val UNATTRIBUTED_MAC = "__UNATTRIBUTED__"
+        private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS devices (
+                mac TEXT PRIMARY KEY,
+                alias TEXT DEFAULT '',
+                hostname TEXT DEFAULT '',
+                dev_name TEXT DEFAULT '',
+                last_ip TEXT DEFAULT '',
+                last_ipv6 TEXT DEFAULT '',
+                conn_type TEXT DEFAULT '',
+                rssi TEXT DEFAULT '',
+                first_seen INTEGER DEFAULT 0,
+                last_seen INTEGER DEFAULT 0,
+                alert_daily_mb INTEGER DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS traffic_samples_minute (
+                bucket_ts INTEGER NOT NULL,
+                mac TEXT NOT NULL,
+                tx_bytes INTEGER NOT NULL DEFAULT 0,
+                rx_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_tx_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_rx_bytes INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'cpe_api',
+                PRIMARY KEY (bucket_ts, mac)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS traffic_daily (
+                day TEXT NOT NULL,
+                mac TEXT NOT NULL,
+                tx_bytes INTEGER NOT NULL DEFAULT 0,
+                rx_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_tx_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_rx_bytes INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'cpe_api',
+                PRIMARY KEY (day, mac)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS cpe_totals_daily (
+                day TEXT PRIMARY KEY,
+                cpe_today_tx INTEGER NOT NULL DEFAULT 0,
+                cpe_today_rx INTEGER NOT NULL DEFAULT 0,
+                cpe_month_tx INTEGER NOT NULL DEFAULT 0,
+                cpe_month_rx INTEGER NOT NULL DEFAULT 0,
+                accumulated_tx INTEGER NOT NULL DEFAULT 0,
+                accumulated_rx INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS signal_history (
+                ts INTEGER PRIMARY KEY,
+                work_mode TEXT DEFAULT '',
+                band TEXT DEFAULT '',
+                pci TEXT DEFAULT '',
+                rsrp REAL DEFAULT 0,
+                rsrq REAL DEFAULT 0,
+                sinr REAL DEFAULT 0,
+                temp_c REAL DEFAULT 0,
+                wan_tx_bps INTEGER DEFAULT 0,
+                wan_rx_bps INTEGER DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS power_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS kv_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    fun getSetting(key: String, defaultValue: String = ""): String {
+        readableDatabase.rawQuery("SELECT value FROM kv_settings WHERE key=?", arrayOf(key)).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else defaultValue
+        }
+    }
+
+    fun setSetting(key: String, value: String) {
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("value", value)
+        }
+        writableDatabase.insertWithOnConflict("kv_settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getOrCreateProbeToken(): String {
+        val existing = getSetting("probeToken", "")
+        if (existing.isNotBlank()) return existing
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        setSetting("probeToken", token)
+        return token
+    }
+
+    fun regenerateProbeToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        setSetting("probeToken", token)
+        return token
+    }
+
+    fun upsertDevice(
+        mac: String,
+        hostname: String = "",
+        devName: String = "",
+        ip: String = "",
+        ipv6: String = "",
+        connType: String = "",
+        rssi: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val norm = mac.uppercase()
+        if (norm.isBlank() || norm == UNATTRIBUTED_MAC) return
+        val db = writableDatabase
+        val exists = db.rawQuery("SELECT first_seen FROM devices WHERE mac=?", arrayOf(norm)).use { it.moveToFirst() }
+        if (!exists) {
+            val cv = ContentValues().apply {
+                put("mac", norm)
+                put("hostname", hostname)
+                put("dev_name", devName)
+                put("last_ip", ip)
+                put("last_ipv6", ipv6)
+                put("conn_type", connType)
+                put("rssi", rssi)
+                put("first_seen", nowMs)
+                put("last_seen", nowMs)
+            }
+            db.insert("devices", null, cv)
+        } else {
+            val cv = ContentValues().apply {
+                if (hostname.isNotBlank()) put("hostname", hostname)
+                if (devName.isNotBlank()) put("dev_name", devName)
+                if (ip.isNotBlank()) put("last_ip", ip)
+                if (ipv6.isNotBlank()) put("last_ipv6", ipv6)
+                if (connType.isNotBlank()) put("conn_type", connType)
+                if (rssi.isNotBlank()) put("rssi", rssi)
+                put("last_seen", nowMs)
+            }
+            db.update("devices", cv, "mac=?", arrayOf(norm))
+        }
+    }
+
+    fun setDeviceAlias(mac: String, alias: String) {
+        val norm = mac.uppercase()
+        upsertDevice(norm)
+        val cv = ContentValues().apply { put("alias", alias) }
+        writableDatabase.update("devices", cv, "mac=?", arrayOf(norm))
+    }
+
+    fun getDeviceAliasMap(): Map<String, String> {
+        val out = HashMap<String, String>()
+        readableDatabase.rawQuery("SELECT mac, alias FROM devices WHERE alias != ''", null).use { c ->
+            while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
+        }
+        return out
+    }
+
+    fun addTrafficDelta(
+        tsMs: Long,
+        mac: String,
+        txBytes: Long,
+        rxBytes: Long,
+        rawTxBytes: Long = txBytes,
+        rawRxBytes: Long = rxBytes,
+        source: String = "cpe_api"
+    ) {
+        if (txBytes <= 0L && rxBytes <= 0L && rawTxBytes <= 0L && rawRxBytes <= 0L) return
+        val norm = mac.uppercase()
+        val bucketTs = (tsMs / 60_000L) * 60_000L
+        val day = Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault()).toLocalDate().format(DAY_FMT)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "INSERT OR IGNORE INTO traffic_samples_minute(bucket_ts, mac, tx_bytes, rx_bytes, raw_tx_bytes, raw_rx_bytes, source) VALUES(?, ?, 0, 0, 0, 0, ?)",
+                arrayOf(bucketTs, norm, source)
+            )
+            db.execSQL(
+                "UPDATE traffic_samples_minute SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, raw_tx_bytes = raw_tx_bytes + ?, raw_rx_bytes = raw_rx_bytes + ?, source = ? WHERE bucket_ts = ? AND mac = ?",
+                arrayOf(txBytes, rxBytes, rawTxBytes, rawRxBytes, source, bucketTs, norm)
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO traffic_daily(day, mac, tx_bytes, rx_bytes, raw_tx_bytes, raw_rx_bytes, source) VALUES(?, ?, 0, 0, 0, 0, ?)",
+                arrayOf(day, norm, source)
+            )
+            db.execSQL(
+                "UPDATE traffic_daily SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, raw_tx_bytes = raw_tx_bytes + ?, raw_rx_bytes = raw_rx_bytes + ?, source = ? WHERE day = ? AND mac = ?",
+                arrayOf(txBytes, rxBytes, rawTxBytes, rawRxBytes, source, day, norm)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateCpeDailyTotals(
+        day: String,
+        cpeTodayTx: Long,
+        cpeTodayRx: Long,
+        cpeMonthTx: Long,
+        cpeMonthRx: Long,
+        deltaTx: Long,
+        deltaRx: Long
+    ) {
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "INSERT OR IGNORE INTO cpe_totals_daily(day, cpe_today_tx, cpe_today_rx, cpe_month_tx, cpe_month_rx, accumulated_tx, accumulated_rx, updated_at) VALUES(?, 0, 0, 0, 0, 0, 0, ?)",
+                arrayOf(day, now)
+            )
+            db.execSQL(
+                "UPDATE cpe_totals_daily SET cpe_today_tx = ?, cpe_today_rx = ?, cpe_month_tx = ?, cpe_month_rx = ?, accumulated_tx = accumulated_tx + ?, accumulated_rx = accumulated_rx + ?, updated_at = ? WHERE day = ?",
+                arrayOf(cpeTodayTx, cpeTodayRx, cpeMonthTx, cpeMonthRx, maxOf(0L, deltaTx), maxOf(0L, deltaRx), now, day)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun insertSignalSample(
+        ts: Long,
+        workMode: String,
+        band: String,
+        pci: String,
+        rsrp: Double,
+        rsrq: Double,
+        sinr: Double,
+        tempC: Double,
+        wanTxBps: Long,
+        wanRxBps: Long
+    ) {
+        val cv = ContentValues().apply {
+            put("ts", ts)
+            put("work_mode", workMode)
+            put("band", band)
+            put("pci", pci)
+            put("rsrp", rsrp)
+            put("rsrq", rsrq)
+            put("sinr", sinr)
+            put("temp_c", tempC)
+            put("wan_tx_bps", wanTxBps)
+            put("wan_rx_bps", wanRxBps)
+        }
+        writableDatabase.insertWithOnConflict("signal_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun recordPowerEvent(eventType: String, message: String) {
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis())
+            put("event_type", eventType)
+            put("message", message)
+        }
+        writableDatabase.insert("power_events", null, cv)
+    }
+
+    fun getRecentEvents(limit: Int = 30): JSONArray {
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            "SELECT ts, event_type, message FROM power_events ORDER BY id DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                arr.put(
+                    JSONObject()
+                        .put("ts", c.getLong(0))
+                        .put("eventType", c.getString(1))
+                        .put("message", c.getString(2))
+                )
+            }
+        }
+        return arr
+    }
+
+    fun getSignalHistory(limit: Int = 120): JSONArray {
+        val list = ArrayList<JSONObject>()
+        readableDatabase.rawQuery(
+            "SELECT ts, work_mode, band, pci, rsrp, rsrq, sinr, temp_c, wan_tx_bps, wan_rx_bps FROM signal_history ORDER BY ts DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    JSONObject()
+                        .put("ts", c.getLong(0))
+                        .put("workMode", c.getString(1))
+                        .put("band", c.getString(2))
+                        .put("pci", c.getString(3))
+                        .put("rsrp", c.getDouble(4))
+                        .put("rsrq", c.getDouble(5))
+                        .put("sinr", c.getDouble(6))
+                        .put("tempC", c.getDouble(7))
+                        .put("wanTxBps", c.getLong(8))
+                        .put("wanRxBps", c.getLong(9))
+                )
+            }
+        }
+        val arr = JSONArray()
+        for (i in list.indices.reversed()) arr.put(list[i])
+        return arr
+    }
+
+    fun resolveDateRange(range: String, startParam: String?, endParam: String?, billingStartDay: Int): Pair<String, String> {
+        val today = LocalDate.now()
+        return when (range) {
+            "yesterday" -> {
+                val y = today.minusDays(1).format(DAY_FMT)
+                y to y
+            }
+            "7d" -> today.minusDays(6).format(DAY_FMT) to today.format(DAY_FMT)
+            "month" -> {
+                val safeDay = billingStartDay.coerceIn(1, 28)
+                val start = if (today.dayOfMonth >= safeDay) {
+                    today.withDayOfMonth(safeDay)
+                } else {
+                    today.minusMonths(1).withDayOfMonth(safeDay)
+                }
+                start.format(DAY_FMT) to today.format(DAY_FMT)
+            }
+            "custom" -> {
+                val s = startParam?.takeIf { it.length == 10 } ?: today.format(DAY_FMT)
+                val e = endParam?.takeIf { it.length == 10 } ?: today.format(DAY_FMT)
+                s to e
+            }
+            else -> today.format(DAY_FMT) to today.format(DAY_FMT)
+        }
+    }
+
+    fun queryDevicesTraffic(startDay: String, endDay: String, liveMap: Map<String, JSONObject>): JSONObject {
+        val devicesArr = JSONArray()
+        var attrTx = 0L
+        var attrRx = 0L
+        var unattrTx = 0L
+        var unattrRx = 0L
+
+        val sql = """
+            SELECT t.mac, SUM(t.tx_bytes) AS tx, SUM(t.rx_bytes) AS rx, MAX(t.source) AS src,
+                   d.alias, d.hostname, d.dev_name, d.last_ip, d.last_ipv6
+            FROM traffic_daily t
+            LEFT JOIN devices d ON t.mac = d.mac
+            WHERE t.day BETWEEN ? AND ?
+            GROUP BY t.mac
+            ORDER BY (SUM(t.tx_bytes) + SUM(t.rx_bytes)) DESC
+        """.trimIndent()
+
+        readableDatabase.rawQuery(sql, arrayOf(startDay, endDay)).use { c ->
+            while (c.moveToNext()) {
+                val mac = c.getString(0)
+                val tx = c.getLong(1)
+                val rx = c.getLong(2)
+                val src = c.getString(3) ?: "cpe_api"
+                val isUnattr = mac == UNATTRIBUTED_MAC
+                if (isUnattr) {
+                    unattrTx += tx
+                    unattrRx += rx
+                } else {
+                    attrTx += tx
+                    attrRx += rx
+                }
+                val live = liveMap[mac]
+                devicesArr.put(
+                    JSONObject()
+                        .put("mac", mac)
+                        .put("isUnattributed", isUnattr)
+                        .put("alias", c.getString(4) ?: "")
+                        .put("hostName", c.getString(5) ?: "")
+                        .put("devName", c.getString(6) ?: "")
+                        .put("ip", live?.optString("ip") ?: c.getString(7) ?: "")
+                        .put("ipv6", live?.optString("ipv6") ?: c.getString(8) ?: "")
+                        .put("online", live != null)
+                        .put("upBps", live?.optLong("upBps") ?: 0L)
+                        .put("downBps", live?.optLong("downBps") ?: 0L)
+                        .put("txBytes", tx)
+                        .put("rxBytes", rx)
+                        .put("totalBytes", tx + rx)
+                        .put("source", src)
+                )
+            }
+        }
+
+        val officialTx = attrTx + unattrTx
+        val officialRx = attrRx + unattrRx
+        return JSONObject()
+            .put("startDay", startDay)
+            .put("endDay", endDay)
+            .put("devices", devicesArr)
+            .put(
+                "totals",
+                JSONObject()
+                    .put("attributedTx", attrTx)
+                    .put("attributedRx", attrRx)
+                    .put("attributedTotal", attrTx + attrRx)
+                    .put("unattributedTx", unattrTx)
+                    .put("unattributedRx", unattrRx)
+                    .put("officialTx", officialTx)
+                    .put("officialRx", officialRx)
+                    .put("officialTotal", officialTx + officialRx)
+            )
+    }
+
+    fun queryDailyTotals(days: Int = 14): JSONArray {
+        val start = LocalDate.now().minusDays((days - 1).toLong()).format(DAY_FMT)
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            """
+            SELECT day, SUM(tx_bytes), SUM(rx_bytes)
+            FROM traffic_daily
+            WHERE day >= ?
+            GROUP BY day
+            ORDER BY day ASC
+            """.trimIndent(),
+            arrayOf(start)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val tx = c.getLong(1)
+                val rx = c.getLong(2)
+                arr.put(JSONObject().put("day", c.getString(0)).put("txBytes", tx).put("rxBytes", rx).put("totalBytes", tx + rx))
+            }
+        }
+        return arr
+    }
+
+    fun queryDeviceDetail(mac: String, billingStartDay: Int, live: JSONObject?): JSONObject {
+        val norm = mac.uppercase()
+        val (mStart, mEnd) = resolveDateRange("month", null, null, billingStartDay)
+        val today = LocalDate.now().format(DAY_FMT)
+        val res = JSONObject().put("mac", norm)
+        readableDatabase.rawQuery(
+            "SELECT alias, hostname, dev_name, last_ip, last_ipv6 FROM devices WHERE mac=?",
+            arrayOf(norm)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                res.put("alias", c.getString(0) ?: live?.optString("alias").orEmpty())
+                res.put("hostName", c.getString(1) ?: live?.optString("hostName").orEmpty())
+                res.put("devName", c.getString(2) ?: live?.optString("devName").orEmpty())
+                res.put("ip", live?.optString("ip") ?: c.getString(3) ?: "")
+                res.put("ipv6", live?.optString("ipv6") ?: c.getString(4) ?: "")
+            } else if (live != null) {
+                res.put("alias", live.optString("alias"))
+                res.put("hostName", live.optString("hostName"))
+                res.put("devName", live.optString("devName"))
+                res.put("ip", live.optString("ip"))
+                res.put("ipv6", live.optString("ipv6"))
+            }
+        }
+        if (live != null) {
+            res.put("maxUsKbps", live.optLong("maxUsKbps", 0L))
+            res.put("maxDsKbps", live.optLong("maxDsKbps", 0L))
+            res.put("internetAccess", live.optString("internetAccess", "2"))
+            res.put("childNodeIdx", live.optString("childNodeIdx", ""))
+        }
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(tx_bytes),0), COALESCE(SUM(rx_bytes),0) FROM traffic_daily WHERE mac=? AND day BETWEEN ? AND ?",
+            arrayOf(norm, mStart, mEnd)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                res.put("monthTxBytes", c.getLong(0))
+                res.put("monthRxBytes", c.getLong(1))
+            }
+        }
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(tx_bytes),0), COALESCE(SUM(rx_bytes),0) FROM traffic_daily WHERE mac=? AND day=?",
+            arrayOf(norm, today)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                res.put("todayTxBytes", c.getLong(0))
+                res.put("todayRxBytes", c.getLong(1))
+            }
+        }
+        val hist = JSONArray()
+        val rows = ArrayList<JSONObject>()
+        readableDatabase.rawQuery(
+            "SELECT day, tx_bytes, rx_bytes FROM traffic_daily WHERE mac=? ORDER BY day DESC LIMIT 14",
+            arrayOf(norm)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val d = c.getString(0)
+                rows.add(JSONObject().put("label", d.substring(5)).put("txBytes", c.getLong(1)).put("rxBytes", c.getLong(2)))
+            }
+        }
+        if (rows.size <= 1) {
+            val dayStartMs = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            readableDatabase.rawQuery(
+                """
+                SELECT strftime('%H:00', bucket_ts / 1000, 'unixepoch', 'localtime') AS hr,
+                       COALESCE(SUM(tx_bytes), 0), COALESCE(SUM(rx_bytes), 0)
+                FROM traffic_samples_minute
+                WHERE mac=? AND bucket_ts >= ?
+                GROUP BY hr
+                ORDER BY hr ASC
+                """.trimIndent(),
+                arrayOf(norm, dayStartMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    hist.put(JSONObject().put("label", c.getString(0)).put("txBytes", c.getLong(1)).put("rxBytes", c.getLong(2)))
+                }
+            }
+        } else {
+            for (i in rows.indices.reversed()) hist.put(rows[i])
+        }
+        res.put("history", hist)
+        return res
+    }
+
+    fun getTodayDeviceTotal(mac: String): Long {
+        val today = LocalDate.now().format(DAY_FMT)
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(tx_bytes + rx_bytes, 0) FROM traffic_daily WHERE mac=? AND day=?",
+            arrayOf(mac.uppercase(), today)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    fun exportCsv(startDay: String, endDay: String): String {
+        val clean = Regex("[\\r\\n,]")
+        val data = queryDevicesTraffic(startDay, endDay, emptyMap())
+        val sb = StringBuilder("\uFEFFMAC,备注/名称,主机名,最后IP,上传字节,下载字节,总字节,数据来源\n")
+        val arr = data.getJSONArray("devices")
+        for (i in 0 until arr.length()) {
+            val d = arr.getJSONObject(i)
+            val name = d.optString("alias").ifBlank { d.optString("devName").ifBlank { d.optString("hostName") } }
+                .replace(clean, " ")
+            val host = d.optString("hostName").replace(clean, " ")
+            val ip = d.optString("ip").replace(clean, " ")
+            sb.append(
+                "${d.optString("mac")},${name},${host},${ip}," +
+                    "${d.optLong("txBytes")},${d.optLong("rxBytes")},${d.optLong("totalBytes")},${d.optString("source")}\n"
+            )
+        }
+        return sb.toString()
+    }
+
+    fun pruneOldMinuteSamples(daysToKeep: Long = 7) {
+        val cutoff = System.currentTimeMillis() - daysToKeep * 86_400_000L
+        writableDatabase.delete("traffic_samples_minute", "bucket_ts < ?", arrayOf(cutoff.toString()))
+    }
+}

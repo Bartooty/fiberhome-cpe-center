@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">烽火CPE中心</string>
+    <string name="channel_monitor">CPE 后台监控服务</string>
+    <string name="channel_alerts">流量告警提醒</string>
+</resources>

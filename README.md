@@ -1,0 +1,113 @@
+# 烽火 CPE 流量中心 · FiberHome CPE Center
+
+![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20HarmonyOS%204.2%20%7C%20PC%20%7C%20OpenWrt-38bdf8)
+![Device](https://img.shields.io/badge/Device-FiberHome%20LG6151M%20(RP0103)-6366f1)
+![License](https://img.shields.io/badge/License-MIT-22c55e)
+
+专为 **烽火 LG6151M（5G CPE Pro 2，固件 `RP0103`）** 打造的**单设备上传/下载/总流量统计 + 断电自动续采 + 全功能管理平台**。  
+支持直接作为 **Android 原生常驻 APK** 运行在闲置手机（如华为 Nova 7 Pro 5G / HarmonyOS 4.2.0）上，也可在 **Windows / Linux / macOS** 上零依赖运行，并可选接入 **Cudy TR3000（OpenWrt）** 超轻量内核字节级探针。
+
+---
+
+## 核心功能
+
+| 模块 | 功能亮点 |
+| :--- | :--- |
+| **📊 总览监控** | 今日/本账单月上传/下载/总流量、实时 WAN 速率曲线、本月 Top 设备环形图、5G 信号与芯片温度、断电/来电事件日志 |
+| **📈 设备流量审计** | 按 **MAC 地址**精准追踪（区分同名设备）、自定义中文备注、上传/下载/总流量/占比明细、未归属短突发桶与官方总账对齐、首日按小时趋势、账单日与 CSV 导出 |
+| **📱 终端管理** | 在线/离线列表、改名备注、单设备上下行限速、拉黑断网、静态 DHCP 幂等绑定/解绑、批量清理离线记录 |
+| **📡 5G 信号 & SIM** | SA/NSA 射频参数（RSRP/RSRQ/SINR/RSSI/PCI/Cell ID/TAC/AMBR）历史趋势、载波聚合（PCC/SCC）、SIM 与 IPv4/IPv6 WAN 信息 |
+| **💬 短信中心** | 会话视图、未读角标、自动已读、收发短信（自动识别 `GSM_UCS2` / `GSM_8BIT` 并校验返回码）、删除会话/单条 |
+| **🛠️ CPE 深度管理** | 5G/4G 制式与 SA/NSA 模式、APN 增删/恢复默认、锁频段/锁小区、Wi-Fi 2.4G/5G/双频合一/访客隔离/Wi-Fi 7 MLO、LED/风扇模式、定时重启（含重复周期）、Ping/Traceroute 诊断 |
+| **⚙️ OpenWrt 探针** | `< 15 KB` 超轻量 POSIX `/bin/sh` 探针，运行期零闪存写入，通过内核 `nftables`（IPv4/IPv6 双栈）精确计费；混合模式断线 60 秒自动回退 CPE 采集 |
+
+---
+
+## 架构简图
+
+```text
+                       ┌─────────────────────────────┐
+                       │   烽火 LG6151M (5G CPE)      │
+                       │   /fh_api/tmp/FHAPIS (AES)  │
+                       └──────────────┬──────────────┘
+                                      │ 轮询流量/信号/短信 & 下发控制
+┌──────────────────┐   推送精确字节    ┌▼────────────────────────────┐
+│ Cudy TR3000      ├─────────────────►│  华为 Nova 7 Pro 5G / PC    │
+│ (OpenWrt, 可选)  │  /api/openwrt/   │  SQLite WAL / JSON 持久化   │
+│ nftables 探针    │     ingest       │  内置 Web/PWA 服务 (:8686)   │
+└──────────────────┘                  └──────────────┬──────────────┘
+                                                     │ 局域网浏览 / 添加到主屏幕
+                                          ┌──────────▼──────────┐
+                                          │ iPhone / 电脑 / 平板 │
+                                          └─────────────────────┘
+```
+
+---
+
+## 目录结构
+
+```text
+fiberhome-cpe-center/
+├── android/              # 原生 Android Kotlin 工程（前台常驻服务 + SQLite + NanoHTTPD + WebView）
+├── shared-web/           # 零 CDN 响应式 Web/PWA 前端（同步至 android/app/src/main/assets/web/）
+├── openwrt-probe/        # Cudy TR3000 OpenWrt 超轻量字节级流量探针（< 15 KB，零闪存写入）
+├── tools/
+│   ├── pc-server.mjs     # 零依赖 Node.js 伴随端（无需 npm install）
+│   ├── verify-cpe-api.mjs
+│   ├── test-crypto-and-collector.mjs
+│   └── install-apk-adb.ps1
+├── docs/                 # LG6151M 694 个 XML 节点参考表
+└── .github/workflows/    # GitHub Actions 自动编译与 Release 发布流水线
+```
+
+---
+
+## 快速开始
+
+### 方式一：直接下载 Android APK（推荐）
+1. 在本仓库右侧 **Releases** 下载最新版本的 `FiberHome-CPE-Center-v*.apk` 并安装到手机。
+2. 首次打开点顶部 **「立即去配置」**，填入 CPE 地址（默认 `http://192.168.8.1`）、用户名与管理密码并保存。
+3. **HarmonyOS 4.2.0 / Android 后台保活 3 步**：
+   - 点 App 顶部 **「保活」** → 允许忽略电池优化；
+   - 系统设置 → 应用和服务 → 应用启动管理 → 找到「烽火CPE中心」→ 关闭「自动管理」，手动开启 **允许自启动 / 允许关联启动 / 允许后台活动**；
+   - 多任务界面下滑锁定卡片，并在路由器里给手机绑定**静态 IP**。
+
+*(也可以使用 `.\tools\install-apk-adb.ps1 -ApkPath "<APK路径>"` 通过 USB 调试一键安装并加入电池白名单。)*
+
+### 方式二：在电脑上零依赖运行
+需要 Node.js 18+（无需 `npm install`）：
+```powershell
+$env:CPE_HOST="http://192.168.8.1"
+$env:CPE_USER="admin"
+$env:CPE_PASS="你的管理密码"
+node tools/pc-server.mjs
+```
+浏览器打开 `http://127.0.0.1:8686` 即可使用，按 `Ctrl + C` 优雅保存并退出。
+
+### 方式三（可选）：接入 Cudy TR3000（OpenWrt）精确探针
+下载 Release 中的 `openwrt-probe-v*.tar.gz`，详细安装步骤见 [`openwrt-probe/README.md`](openwrt-probe/README.md)。  
+**重要前提**：在 OpenWrt 后台 **网络 → 防火墙** 中禁用 **路由/NAT 卸载（Flow Offloading）**。
+
+---
+
+## 如何发布新版本（自动生成 GitHub Release）
+
+推送带 `v` 开头的版本标签，GitHub Actions 会自动跑单元测试、编译 APK、打包 OpenWrt 探针并永久发布到 **Releases** 页面：
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+---
+
+## LG6151M (`RP0103`) 协议备忘
+- `POST /fh_api/sign/DO_WEB_LOGIN` 校验 `User-Agent`、`Origin`、`Referer` 请求头（缺少 `User-Agent` 会返回 `result: 9`）。
+- 通信采用 `is_encrypt`（RSA PKCS#1 v1.5 解出 5 字符 salt）+ 每请求 `get_refresh_sessionid` 动态派生 AES-128-CBC 密钥（IV: `opqrstuvwxyz{|}~`）。
+- `POST /fh_api/tmp/FHNCAPIS`（`get_xmlnode_js_file`）可动态解析全部 **694 个 `x_*` XML 节点路径**（详见 [`docs/lg6151m-xmlnodes-reference.json`](docs/lg6151m-xmlnodes-reference.json)）。
+- 采集引擎使用跨周期累加器 + 梯形积分 + 官方总账校准，并在首轮零值/异常大跳变时自动重置基线避免假尖峰。
+
+---
+
+## 开源协议
+本项目基于 [MIT License](LICENSE) 开源。

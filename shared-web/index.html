@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>烽火 CPE 流量中心 · LG6151M</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app-shell">
+  <!-- Desktop Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/icon.svg" alt="CPE">
+      <div>
+        <div class="brand-title">烽火 CPE 中心</div>
+        <div class="brand-sub" id="sbModel">LG6151M · 5G CPE Pro</div>
+      </div>
+    </div>
+    <button class="nav-item active" data-nav="overview"><span class="nav-icon">📊</span>总览监控</button>
+    <button class="nav-item" data-nav="traffic"><span class="nav-icon">📈</span>设备流量审计</button>
+    <button class="nav-item" data-nav="devices"><span class="nav-icon">📱</span>终端管理</button>
+    <button class="nav-item" data-nav="signal"><span class="nav-icon">📡</span>5G 信号 & SIM</button>
+    <button class="nav-item" data-nav="sms"><span class="nav-icon">💬</span>短信中心<span class="nav-badge" id="smsBadge" style="display:none">0</span></button>
+    <button class="nav-item" data-nav="control"><span class="nav-icon">🛠️</span>CPE 深度管理</button>
+    <button class="nav-item" data-nav="settings"><span class="nav-icon">⚙️</span>设置 & 探针</button>
+    <div class="sidebar-footer">
+      <div id="sbLastUpdate">等待首次采集...</div>
+      <div id="sbLanUrl">局域网访问加载中</div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <div class="main-area">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="page-title" id="pageTitle">总览监控</h1>
+        <span class="pill" id="cpeStatusPill"><span class="dot"></span><span id="cpeStatusText">连接中...</span></span>
+        <span class="pill src" id="sourcePill">LG6151M API</span>
+      </div>
+      <div class="topbar-right">
+        <button class="btn btn-sm" id="btnRefreshNow" title="立即刷新">⟳ 刷新</button>
+        <button class="btn btn-icon" id="btnTheme" title="切换深浅色主题">🌓</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="card mb-12" id="authSetupBanner" style="display:none;border-color:rgba(245,158,11,0.5);background:rgba(245,158,11,0.1)">
+        <div class="inline-row" style="justify-content:space-between">
+          <div>
+            <strong>⚠️ 尚未配置 LG6151M 管理密码或认证失败</strong>
+            <div class="card-sub">首次使用请先填写路由器管理密码，保存后将立即开始 24 小时采集。</div>
+          </div>
+          <button class="btn btn-primary btn-sm" id="btnGoSetup">立即去配置</button>
+        </div>
+      </div>
+      <!-- 1. Overview -->
+      <section class="section active" id="sec-overview">
+        <div class="grid grid-4">
+          <div class="card">
+            <div class="stat-label"><span>今日蜂窝总流量</span><span id="ovTodayPct" class="tag blue">-</span></div>
+            <div class="stat-value c-total" id="ovTodayTotal">-</div>
+            <div class="stat-meta">
+              <span class="c-up">↑ <b id="ovTodayTx">-</b></span>
+              <span class="c-down">↓ <b id="ovTodayRx">-</b></span>
+            </div>
+            <div class="progress" id="ovTodayBar"><span style="width:0%"></span></div>
+          </div>
+          <div class="card">
+            <div class="stat-label"><span id="ovMonthLabel">本月蜂窝总流量</span><span id="ovMonthPct" class="tag amber">-</span></div>
+            <div class="stat-value c-total" id="ovMonthTotal">-</div>
+            <div class="stat-meta">
+              <span class="c-up">↑ <b id="ovMonthTx">-</b></span>
+              <span class="c-down">↓ <b id="ovMonthRx">-</b></span>
+            </div>
+            <div class="progress" id="ovMonthBar"><span style="width:0%"></span></div>
+          </div>
+          <div class="card">
+            <div class="stat-label"><span>实时 WAN 速率</span><span id="ovOnlineCnt" class="tag green">0 在线</span></div>
+            <div class="stat-value"><span class="c-down" id="ovLiveDown">0</span></div>
+            <div class="stat-meta">
+              <span class="c-up">上传 ↑ <b id="ovLiveUp">0 bps</b></span>
+              <span class="c-down">下载 ↓</span>
+            </div>
+            <div class="card-sub mt-12" id="ovWanIp">WAN: -</div>
+          </div>
+          <div class="card">
+            <div class="stat-label"><span>5G 信号 & 硬件</span><span id="ovModeTag" class="tag blue">-</span></div>
+            <div class="stat-value" id="ovRsrp">-</div>
+            <div class="stat-meta">
+              <span>SINR <b id="ovSinr">-</b></span>
+              <span>频段 <b id="ovBand">-</b></span>
+              <span>温度 <b id="ovTemp">-</b></span>
+            </div>
+            <div class="card-sub mt-12" id="ovUptime">运行时间: -</div>
+          </div>
+        </div>
+
+        <div class="grid grid-2-1 mt-16">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">实时速率曲线</h2>
+              <div class="legend">
+                <span><i style="background:var(--up)"></i>上传速率</span>
+                <span><i style="background:var(--down)"></i>下载速率</span>
+              </div>
+            </div>
+            <div class="chart-box" id="chartLiveSpeed" style="height:220px"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">本月流量占比 Top 设备</h2>
+              <button class="btn btn-sm" data-goto="traffic">查看全部</button>
+            </div>
+            <div class="chart-box" id="chartTopDonut" style="height:220px"></div>
+          </div>
+        </div>
+
+        <div class="grid grid-2 mt-16">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">当前实时活跃设备</h2>
+              <button class="btn btn-sm" data-goto="devices">管理终端</button>
+            </div>
+            <div id="ovActiveList"><div class="empty">加载中...</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">断电 / 恢复与系统事件</h2>
+              <span class="card-sub">宿舍熄灯自动休眠续采</span>
+            </div>
+            <div class="event-list" id="ovEventList"><div class="empty">暂无事件记录</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Traffic Analytics (Core) -->
+      <section class="section" id="sec-traffic">
+        <div class="card mb-12">
+          <div class="card-header" style="margin-bottom:8px">
+            <div class="tabs" id="trafficRangeTabs">
+              <button class="tab active" data-range="today">今日</button>
+              <button class="tab" data-range="yesterday">昨日</button>
+              <button class="tab" data-range="7d">近 7 天</button>
+              <button class="tab" data-range="month">本账单月</button>
+              <button class="tab" data-range="custom">自定义</button>
+            </div>
+            <div class="inline-row">
+              <div class="inline-row" id="customDateWrap" style="display:none">
+                <input type="date" class="input" id="tfStart" style="width:140px">
+                <span class="card-sub">至</span>
+                <input type="date" class="input" id="tfEnd" style="width:140px">
+                <button class="btn btn-primary btn-sm" id="btnApplyCustomRange">查询</button>
+              </div>
+              <button class="btn btn-sm" id="btnExportCsv">⬇ 导出 CSV</button>
+            </div>
+          </div>
+          <div class="grid grid-4 mt-12">
+            <div class="metric-tile">
+              <div class="k">已归属设备上传总计</div>
+              <div class="v c-up" id="tfSumTx">-</div>
+              <div class="s" id="tfSumTxCpe">官方总上传: -</div>
+            </div>
+            <div class="metric-tile">
+              <div class="k">已归属设备下载总计</div>
+              <div class="v c-down" id="tfSumRx">-</div>
+              <div class="s" id="tfSumRxCpe">官方总下载: -</div>
+            </div>
+            <div class="metric-tile">
+              <div class="k">设备归属总流量</div>
+              <div class="v c-total" id="tfSumAll">-</div>
+              <div class="s" id="tfUnattrInfo">未归属/短突发: -</div>
+            </div>
+            <div class="metric-tile">
+              <div class="k">CPE 官方周期总账</div>
+              <div class="v" id="tfOfficialTotal">-</div>
+              <div class="s" id="tfCoverage">归属覆盖率: -</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mb-12">
+          <div class="card-header">
+            <h2 class="card-title">各设备上传 / 下载 / 总流量明细（按 MAC 精确追踪）</h2>
+            <span class="card-sub">点击设备行查看小时趋势与管理操作</span>
+          </div>
+          <div class="table-wrap">
+            <table id="trafficTable">
+              <thead>
+                <tr>
+                  <th data-sort="name">设备 / 备注 / MAC</th>
+                  <th class="num" data-sort="txBytes">上传 ↑</th>
+                  <th class="num" data-sort="rxBytes">下载 ↓</th>
+                  <th class="num" data-sort="totalBytes">总流量 ▾</th>
+                  <th data-sort="share">占比与构成</th>
+                  <th class="num" data-sort="liveTotal">实时速率</th>
+                  <th>数据来源</th>
+                </tr>
+              </thead>
+              <tbody id="trafficTbody">
+                <tr><td colspan="7" class="empty">加载中...</td></tr>
+              </tbody>
+              <tfoot id="trafficTfoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">每日上传 / 下载趋势</h2>
+              <div class="legend">
+                <span><i style="background:var(--up)"></i>上传</span>
+                <span><i style="background:var(--down)"></i>下载</span>
+              </div>
+            </div>
+            <div class="chart-box" id="chartDailyStack" style="height:240px"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">CPE 官方流量阈值与校准</h2>
+              <span class="card-sub">同步写入 LG6151M</span>
+            </div>
+            <div class="form-grid" id="cpeTrafficForm">
+              <div class="form-row">
+                <label class="switch"><input type="checkbox" id="ctDaySwitch">开启日流量阈值提醒</label>
+                <input type="number" class="input" id="ctDayMb" placeholder="日阈值 (MB)">
+              </div>
+              <div class="form-row">
+                <label class="switch"><input type="checkbox" id="ctMonthSwitch">开启月流量阈值提醒</label>
+                <input type="number" class="input" id="ctMonthGb" placeholder="月阈值 (GB)">
+              </div>
+              <div class="form-row">
+                <label>账单月起始日 (1–28)</label>
+                <input type="number" min="1" max="28" class="input" id="ctStartDay">
+              </div>
+              <div class="form-row">
+                <label>手动校准当月总流量 (GB)</label>
+                <div class="inline-row">
+                  <input type="number" step="0.01" class="input" id="ctCalibGb" placeholder="如 1380.5">
+                  <button class="btn btn-sm" id="btnCalibTraffic">校准</button>
+                </div>
+              </div>
+            </div>
+            <div class="inline-row mt-12">
+              <button class="btn btn-primary btn-sm" id="btnSaveCpeTraffic">保存官方阈值</button>
+              <button class="btn btn-danger btn-sm" id="btnClearCpeTraffic">清空官方流量统计</button>
+            </div>
+            <div class="mt-16" id="wifiStatWrap">
+              <div class="card-sub mb-12">Wi-Fi SSID 累计收发包统计</div>
+              <div id="wifiStatList" class="card-sub">-</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Devices -->
+      <section class="section" id="sec-devices">
+        <div class="card">
+          <div class="card-header">
+            <div class="tabs" id="deviceTabs">
+              <button class="tab active" data-dtab="online">在线设备</button>
+              <button class="tab" data-dtab="offline">离线设备</button>
+            </div>
+            <div class="inline-row">
+              <input type="text" class="input" id="devSearch" placeholder="搜索备注/主机名/IP/MAC" style="width:210px">
+              <button class="btn btn-sm" id="btnCleanOffline" style="display:none">批量删除离线记录</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="devOnlineWrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备 / MAC</th>
+                  <th>IP / 接口</th>
+                  <th class="num">信号 / 在线时长</th>
+                  <th class="num">实时上传 / 下载</th>
+                  <th>限速 / 状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="devOnlineBody"><tr><td colspan="6" class="empty">加载中...</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-wrap" id="devOfflineWrap" style="display:none">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备 / MAC</th>
+                  <th>上次 IP</th>
+                  <th>接口</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="devOfflineBody"><tr><td colspan="4" class="empty">点击离线设备标签加载</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 5G Signal & SIM -->
+      <section class="section" id="sec-signal">
+        <div class="card mb-12">
+          <div class="card-header">
+            <h2 class="card-title">5G / 4G 射频信号参数</h2>
+            <span class="tag blue" id="sigWorkMode">-</span>
+          </div>
+          <div class="metric-grid" id="rfMetrics"></div>
+        </div>
+        <div class="grid grid-2 mb-12">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">RSRP / SINR 历史趋势</h2>
+              <div class="legend">
+                <span><i style="background:#38bdf8"></i>RSRP (dBm)</span>
+                <span><i style="background:#22c55e"></i>SINR (dB)</span>
+              </div>
+            </div>
+            <div class="chart-box" id="chartSignalHist" style="height:220px"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">载波聚合 (CA) 状态</h2>
+            </div>
+            <div class="table-wrap">
+              <table style="min-width:420px">
+                <thead><tr><th>载波</th><th>状态</th><th>频段</th><th>下行带宽</th><th>上行带宽</th></tr></thead>
+                <tbody id="caTbody"><tr><td colspan="5" class="empty">加载中...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">SIM 卡信息</h2></div>
+            <div class="metric-grid" id="simMetrics"></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">WAN 网络与 IPv4 / IPv6</h2></div>
+            <div id="wanInfoBox" class="card-sub">加载中...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. SMS -->
+      <section class="section" id="sec-sms">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">短信中心</h2>
+            <div class="inline-row">
+              <label class="switch"><input type="checkbox" id="smsEnableSwitch">接收短信</label>
+              <button class="btn btn-primary btn-sm" id="btnNewSms">✎ 新建短信</button>
+              <button class="btn btn-sm" id="btnReloadSms">⟳ 刷新</button>
+            </div>
+          </div>
+          <div class="sms-layout">
+            <div class="sms-threads" id="smsThreads"><div class="empty">加载中...</div></div>
+            <div style="display:flex;flex-direction:column;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--bg-elev)">
+              <div class="card-header" style="margin-bottom:6px">
+                <strong id="smsActivePhone">选择左侧会话</strong>
+                <button class="btn btn-danger btn-sm" id="btnDelThread" style="display:none">删除会话</button>
+              </div>
+              <div class="sms-msgs" id="smsMsgs"><div class="empty">暂无消息</div></div>
+              <div class="mt-12" style="margin-top:auto">
+                <div class="form-row mb-12" id="smsNewPhoneRow" style="display:none">
+                  <input type="text" class="input" id="smsToInput" placeholder="输入收件人号码">
+                </div>
+                <div class="inline-row" style="flex-wrap:nowrap">
+                  <input type="text" class="input" id="smsContentInput" placeholder="输入短信内容...">
+                  <button class="btn btn-primary" id="btnSendSms">发送</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. CPE Control -->
+      <section class="section" id="sec-control">
+        <div class="card mb-12">
+          <div class="tabs" id="ctrlTabs">
+            <button class="tab active" data-ctab="mobile">移动网络 & APN</button>
+            <button class="tab" data-ctab="dev">锁频 / 锁小区</button>
+            <button class="tab" data-ctab="wifi">Wi-Fi / MLO</button>
+            <button class="tab" data-ctab="hw">硬件 / 诊断 / 重启</button>
+          </div>
+        </div>
+
+        <!-- Mobile & APN -->
+        <div id="ctrl-mobile" class="ctrl-pane">
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">移动网络模式与开关</h2></div>
+              <div class="form-grid">
+                <div class="form-row">
+                  <label>网络制式优先级</label>
+                  <select class="select" id="mnMode">
+                    <option value="3">5G 优先 (5G Pref)</option>
+                    <option value="2">仅 5G (5G Only)</option>
+                    <option value="1">4G 优先 (4G Pref)</option>
+                    <option value="0">仅 4G (4G Only)</option>
+                    <option value="4">仅 3G (WCDMA)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label>5G 网络模式 (SA/NSA)</label>
+                  <select class="select" id="mnEndc">
+                    <option value="1">仅 SA</option>
+                    <option value="2">仅 NSA</option>
+                    <option value="3">SA + NSA（推荐）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-row mt-12">
+                <label class="switch"><input type="checkbox" id="mnData">移动数据</label>
+                <label class="switch"><input type="checkbox" id="mnRoaming">漫游</label>
+                <label class="switch"><input type="checkbox" id="mnCa">载波聚合 CA</label>
+                <label class="switch"><input type="checkbox" id="mnAirplane">飞行模式</label>
+              </div>
+              <div class="mt-12">
+                <button class="btn btn-primary btn-sm" id="btnSaveMobile">应用移动网络设置</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">APN 管理</h2>
+                <button class="btn btn-sm" id="btnRestoreApn">恢复默认 APN</button>
+              </div>
+              <div id="apnList" class="mb-12"><div class="empty">加载中...</div></div>
+              <div class="form-grid">
+                <input class="input" id="apnProfile" placeholder="配置名称">
+                <input class="input" id="apnName" placeholder="APN (如 3gnet)">
+                <input class="input" id="apnUser" placeholder="用户名 (可选)">
+                <input class="input" id="apnPass" placeholder="密码 (可选)">
+              </div>
+              <button class="btn btn-primary btn-sm mt-12" id="btnAddApn">+ 添加 APN</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Developer Lock -->
+        <div id="ctrl-dev" class="ctrl-pane" style="display:none">
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">锁频段 (Band Lock)</h2>
+                <label class="switch"><input type="checkbox" id="lbEnable">启用锁频</label>
+              </div>
+              <div class="card-sub mb-12">5G NR 频段</div>
+              <div class="band-grid mb-12" id="nrBandGrid"></div>
+              <div class="card-sub mb-12">4G LTE 频段</div>
+              <div class="band-grid mb-12" id="lteBandGrid"></div>
+              <button class="btn btn-primary btn-sm" id="btnSaveBands">保存锁频配置</button>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">锁小区 (Cell Lock) & Wi-Fi 地区</h2>
+                <label class="switch"><input type="checkbox" id="lcEnable">启用锁小区</label>
+              </div>
+              <div id="lockCellList" class="mb-12"><div class="empty">暂无锁定小区</div></div>
+              <div class="inline-row">
+                <select class="select" id="lcAct" style="width:110px"><option value="2">5G NR</option><option value="1">4G LTE</option></select>
+                <input class="input" id="lcArfcn" placeholder="ARFCN 频点" style="width:120px">
+                <input class="input" id="lcPci" placeholder="PCI" style="width:90px">
+                <button class="btn btn-primary btn-sm" id="btnAddCell">添加</button>
+              </div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:16px 0">
+              <div class="inline-row">
+                <label class="card-sub">Wi-Fi 国家/地区码:</label>
+                <select class="select" id="wifiAreaSelect" style="width:140px">
+                  <option value="CN">CN (中国)</option>
+                  <option value="US">US (美国)</option>
+                  <option value="JP">JP (日本)</option>
+                  <option value="GB">GB (英国)</option>
+                  <option value="SG">SG (新加坡)</option>
+                  <option value="AU">AU (澳大利亚)</option>
+                </select>
+                <button class="btn btn-sm" id="btnSaveWifiArea">应用</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Wi-Fi / MLO -->
+        <div id="ctrl-wifi" class="ctrl-pane" style="display:none">
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">2.4GHz Wi-Fi</h2>
+                <label class="switch"><input type="checkbox" id="w24Enable">射频开关</label>
+              </div>
+              <div class="form-grid">
+                <div class="form-row"><label>SSID 名称</label><input class="input" id="w24Ssid"></div>
+                <div class="form-row"><label>密码</label><input class="input" id="w24Pwd" type="password"></div>
+              </div>
+              <div class="inline-row mt-12">
+                <label class="switch"><input type="checkbox" id="w24Hide">隐藏网络</label>
+                <button class="btn btn-primary btn-sm" id="btnSaveW24">保存 2.4G</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">5GHz Wi-Fi</h2>
+                <label class="switch"><input type="checkbox" id="w5Enable">射频开关</label>
+              </div>
+              <div class="form-grid">
+                <div class="form-row"><label>SSID 名称</label><input class="input" id="w5Ssid"></div>
+                <div class="form-row"><label>密码</label><input class="input" id="w5Pwd" type="password"></div>
+              </div>
+              <div class="inline-row mt-12">
+                <label class="switch"><input type="checkbox" id="w5Hide">隐藏网络</label>
+                <button class="btn btn-primary btn-sm" id="btnSaveW5">保存 5G</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">双频合一 & 访客 Wi-Fi</h2>
+              </div>
+              <div class="inline-row mb-12">
+                <label class="switch"><input type="checkbox" id="wBandSteer">开启双频合一 (Band Steering)</label>
+                <button class="btn btn-sm" id="btnSaveBS">应用</button>
+              </div>
+              <div class="card-sub mb-12">访客 Wi-Fi（独立隔离）</div>
+              <div class="form-grid">
+                <div class="form-row"><label>访客 SSID</label><input class="input" id="wGuestSsid"></div>
+                <div class="form-row"><label>密码</label><input class="input" id="wGuestPwd" type="password"></div>
+              </div>
+              <div class="inline-row mt-12">
+                <label class="switch"><input type="checkbox" id="wGuestEnable">启用访客</label>
+                <button class="btn btn-sm" id="btnSaveGuest">保存访客</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Wi-Fi 7 MLO 多链路聚合</h2>
+                <label class="switch"><input type="checkbox" id="wMloEnable">启用 MLO</label>
+              </div>
+              <div class="form-grid">
+                <div class="form-row"><label>MLO SSID</label><input class="input" id="wMloSsid"></div>
+                <div class="form-row"><label>密码 (WPA3)</label><input class="input" id="wMloPwd" type="password"></div>
+              </div>
+              <button class="btn btn-primary btn-sm mt-12" id="btnSaveMlo">保存 MLO</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hardware & Diagnostics -->
+        <div id="ctrl-hw" class="ctrl-pane" style="display:none">
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">硬件控制与重启</h2></div>
+              <div class="inline-row mb-12">
+                <label class="switch"><input type="checkbox" id="hwLed">LED 指示灯</label>
+                <button class="btn btn-sm" id="btnSaveLed">应用灯光</button>
+              </div>
+              <div class="inline-row mb-12">
+                <span class="card-sub">散热风扇策略:</span>
+                <select class="select" id="hwFan" style="width:150px">
+                  <option value="0">标准模式</option>
+                  <option value="1">静音模式</option>
+                  <option value="2">性能模式</option>
+                </select>
+                <button class="btn btn-sm" id="btnSaveFan">应用风扇</button>
+              </div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
+              <div class="form-grid">
+                <div class="form-row">
+                  <label class="switch"><input type="checkbox" id="trEnable">定时重启</label>
+                </div>
+                <div class="form-row">
+                  <label>重启时间 (HH:MM)</label>
+                  <input class="input" id="trTime" placeholder="04:00">
+                </div>
+                <div class="form-row">
+                  <label>重复周期</label>
+                  <select class="select" id="trDays">
+                    <option value="Monday,Tuesday,Wednesday,Thursday,Friday,Saturday,Sunday">每天</option>
+                    <option value="Monday,Tuesday,Wednesday,Thursday,Friday">仅工作日</option>
+                    <option value="Saturday,Sunday">仅周末</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-row mt-12">
+                <button class="btn btn-sm" id="btnSaveTimedReboot">保存定时重启</button>
+                <button class="btn btn-danger btn-sm" id="btnRebootNow">⟳ 立即重启 CPE</button>
+              </div>
+              <div class="mt-16" id="hwDevInfo"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">网络诊断 (Ping / Traceroute)</h2></div>
+              <div class="inline-row mb-12">
+                <input class="input" id="diagHost" value="223.5.5.5" placeholder="域名或 IP" style="flex:1">
+                <button class="btn btn-primary btn-sm" id="btnRunPing">Ping</button>
+                <button class="btn btn-sm" id="btnRunTrace">Traceroute</button>
+              </div>
+              <div class="console-out" id="diagOut">点击 Ping 或 Traceroute 开始诊断...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Settings & OpenWrt Probe -->
+      <section class="section" id="sec-settings">
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">LG6151M 连接与采集配置</h2></div>
+            <div class="form-grid">
+              <div class="form-row"><label>CPE 管理地址</label><input class="input" id="cfgHost" placeholder="http://192.168.8.1"></div>
+              <div class="form-row"><label>管理员用户名</label><input class="input" id="cfgUser" placeholder="admin"></div>
+              <div class="form-row"><label>管理员密码</label><input class="input" id="cfgPass" type="password" placeholder="留空则保持不变"></div>
+              <div class="form-row"><label>在线采样间隔 (秒)</label><input class="input" id="cfgPollSec" type="number" min="1" max="30"></div>
+              <div class="form-row"><label>熄灯断电休眠重试 (秒)</label><input class="input" id="cfgStandbySec" type="number" min="5" max="120"></div>
+              <div class="form-row"><label>账单月起始日 (1–28)</label><input class="input" id="cfgBillDay" type="number" min="1" max="28"></div>
+              <div class="form-row"><label>日流量告警阈值 (GB, 0禁用)</label><input class="input" id="cfgAlertDayGb" type="number" step="0.5" min="0"></div>
+              <div class="form-row"><label>月流量告警阈值 (GB, 0禁用)</label><input class="input" id="cfgAlertMonthGb" type="number" step="1" min="0"></div>
+              <div class="form-row"><label>单设备日告警阈值 (GB, 0禁用)</label><input class="input" id="cfgAlertDevGb" type="number" step="0.5" min="0"></div>
+              <div class="form-row">
+                <label>流量数据源模式</label>
+                <select class="select" id="cfgSourceMode">
+                  <option value="cpe_api">LG6151M 官方 API（自动校准）</option>
+                  <option value="openwrt_push">OpenWrt 精确字节模式（Cudy TR3000）</option>
+                  <option value="hybrid">混合模式（OpenWrt流量 + CPE管理）</option>
+                </select>
+              </div>
+            </div>
+            <div class="inline-row mt-12">
+              <button class="btn btn-primary btn-sm" id="btnSaveSettings">保存配置并应用</button>
+              <button class="btn btn-sm" id="btnTestConn">测试 CPE 连接</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Cudy TR3000 (OpenWrt) 精确字节探针</h2></div>
+            <div class="card-sub mb-12">探针体积 &lt; 15KB，运行期零闪存写入，通过内核 nftables 按 MAC 精确统计上下行字节数。</div>
+            <div class="form-row mb-12">
+              <label>上报接口地址 (Ingest URL)</label>
+              <div class="code-box" id="owUrl">http://&lt;手机IP&gt;:8686/api/openwrt/ingest</div>
+            </div>
+            <div class="form-row mb-12">
+              <label>鉴权 Token (X-Probe-Token)</label>
+              <div class="inline-row">
+                <input class="input" id="owToken" readonly>
+                <button class="btn btn-sm" id="btnRegenToken">重新生成</button>
+              </div>
+            </div>
+            <div class="form-row mb-12">
+              <label>一键安装命令（在 Cudy TR3000 SSH 中执行）</label>
+              <div class="code-box" id="owInstallCmd"></div>
+              <button class="btn btn-sm mt-12" id="btnCopyOwCmd" style="align-self:flex-start">复制命令</button>
+            </div>
+            <div class="card-sub" id="owHeartbeat">探针状态: 尚未收到上报</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- Mobile Bottom Navigation -->
+<nav class="bottom-nav">
+  <button class="bnav-item active" data-nav="overview"><span class="bi">📊</span>总览</button>
+  <button class="bnav-item" data-nav="traffic"><span class="bi">📈</span>流量</button>
+  <button class="bnav-item" data-nav="devices"><span class="bi">📱</span>设备</button>
+  <button class="bnav-item" data-nav="signal"><span class="bi">📡</span>5G</button>
+  <button class="bnav-item" data-nav="sms"><span class="bi">💬</span>短信</button>
+  <button class="bnav-item" data-nav="control"><span class="bi">🛠️</span>管理</button>
+  <button class="bnav-item" data-nav="settings"><span class="bi">⚙️</span>设置</button>
+</nav>
+
+<!-- Device Detail / Action Modal -->
+<div class="modal-backdrop" id="deviceModal">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title" id="dmTitle">设备详情</h3>
+        <div class="card-sub" id="dmSub">-</div>
+      </div>
+      <button class="btn btn-sm" id="dmClose">关闭</button>
+    </div>
+    <div class="grid grid-3 mb-12">
+      <div class="metric-tile"><div class="k">上传流量</div><div class="v c-up" id="dmTx">-</div></div>
+      <div class="metric-tile"><div class="k">下载流量</div><div class="v c-down" id="dmRx">-</div></div>
+      <div class="metric-tile"><div class="k">总流量</div><div class="v c-total" id="dmTotal">-</div></div>
+    </div>
+    <div class="card mb-12" style="box-shadow:none;padding:12px">
+      <div class="card-sub mb-12">近期每小时/每日趋势</div>
+      <div class="chart-box" id="dmChart" style="height:170px"></div>
+    </div>
+    <div class="form-grid mb-12">
+      <div class="form-row">
+        <label>自定义备注名（保存到平台 + 可选同步 CPE）</label>
+        <div class="inline-row">
+          <input class="input" id="dmAliasInput" placeholder="如 我的iPhone15">
+          <button class="btn btn-primary btn-sm" id="dmSaveAlias">保存备注</button>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>单设备限速 (Mbps, 0 为不限速)</label>
+        <div class="inline-row">
+          <input class="input" id="dmLimitUp" type="number" min="0" max="1000" placeholder="上行" style="width:82px">
+          <input class="input" id="dmLimitDown" type="number" min="0" max="1000" placeholder="下行" style="width:82px">
+          <button class="btn btn-sm" id="dmSaveLimit">应用限速</button>
+        </div>
+      </div>
+    </div>
+    <div class="inline-row">
+      <button class="btn btn-sm" id="dmToggleBlock">断网/恢复</button>
+      <button class="btn btn-sm" id="dmBindDhcp">静态 IP 绑定</button>
+      <span class="spacer"></span>
+      <span class="card-sub" id="dmExtraInfo"></span>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+<script src="/charts.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

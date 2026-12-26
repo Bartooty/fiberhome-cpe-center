@@ -1,0 +1,17 @@
+{
+  "name": "烽火 CPE 流量中心",
+  "short_name": "CPE中心",
+  "description": "LG6151M 5G CPE 单设备上传/下载流量统计、断电续采与全功能管理平台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
