@@ -499,6 +499,7 @@ class TrafficDatabase(context: Context) :
                 res.put("ip", live.optString("ip"))
                 res.put("ipv6", live.optString("ipv6"))
             }
+            Unit
         }
         if (live != null) {
             res.put("maxUsKbps", live.optLong("maxUsKbps", 0L))
