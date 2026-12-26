@@ -5,21 +5,29 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.fiberhome.cpecenter.R
 import com.fiberhome.cpecenter.collector.TrafficCollectorEngine
 import com.fiberhome.cpecenter.cpe.FiberHomeApiClient
 import com.fiberhome.cpecenter.db.TrafficDatabase
 import com.fiberhome.cpecenter.server.LocalWebServer
 import com.fiberhome.cpecenter.ui.MainActivity
+import java.util.concurrent.ConcurrentHashMap
 
 class CpeMonitorService : Service() {
     companion object {
@@ -35,6 +43,17 @@ class CpeMonitorService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var lastNotifUpdateMs = 0L
+    private val connectedWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var powerReceiverRegistered = false
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_POWER_CONNECTED) {
+                engine.wakeFromStandby("检测到电源恢复充电，准备自动重连 CPE", boostSec = 240L)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -53,7 +72,18 @@ class CpeMonitorService : Service() {
                     val text = "$st · 今日 ${fmtBytes(todayBytes)} · ↑${fmtBps(txBps)} ↓${fmtBps(rxBps)}"
                     updateMonitorNotification(text)
                 }
-            }
+            },
+            onStandbyChanged = { inStandby ->
+                if (inStandby) {
+                    releaseLocks()
+                    updateMonitorNotification("深度省电待机 · 已释放唤醒锁，等待来电或 Wi-Fi 自动唤醒")
+                } else {
+                    acquireLocks()
+                    currentLanUrl = server.getLanUrl()
+                    updateMonitorNotification("已恢复在线 · ${currentLanUrl}")
+                }
+            },
+            isWifiConnected = { isWifiConnected() }
         )
         server = LocalWebServer(applicationContext, db, engine, 8686)
         try {
@@ -62,6 +92,7 @@ class CpeMonitorService : Service() {
         } catch (_: Exception) {
         }
 
+        registerWakeListeners()
         acquireLocks()
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -75,6 +106,7 @@ class CpeMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterWakeListeners()
         engine.stop()
         try { server.stop() } catch (_: Exception) {}
         try { db.close() } catch (_: Exception) {}
@@ -84,25 +116,98 @@ class CpeMonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun acquireLocks() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FiberHomeCPE:MonitorLock").apply {
-            setReferenceCounted(false)
-            acquire()
-        }
-        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        @Suppress("DEPRECATION")
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        } else {
-            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        }
-        wifiLock = wm.createWifiLock(mode, "FiberHomeCPE:WifiLock").apply {
-            setReferenceCounted(false)
-            acquire()
+    private fun isWifiConnected(): Boolean {
+        if (connectedWifiNetworks.isNotEmpty()) return true
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Exception) {
+            true
         }
     }
 
+    private fun registerWakeListeners() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    connectedWifiNetworks.add(network)
+                    engine.wakeFromStandby("检测到 Wi-Fi 恢复连接，立即尝试重连 CPE", boostSec = 120L)
+                }
+
+                override fun onLost(network: Network) {
+                    connectedWifiNetworks.remove(network)
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            wifiCallback = cb
+        } catch (_: Exception) {
+        }
+
+        if (!powerReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    powerReceiver,
+                    IntentFilter(Intent.ACTION_POWER_CONNECTED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                powerReceiverRegistered = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun unregisterWakeListeners() {
+        wifiCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+            wifiCallback = null
+        }
+        connectedWifiNetworks.clear()
+        if (powerReceiverRegistered) {
+            try {
+                unregisterReceiver(powerReceiver)
+            } catch (_: Exception) {
+            }
+            powerReceiverRegistered = false
+        }
+    }
+
+    @Synchronized
+    private fun acquireLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FiberHomeCPE:MonitorLock").apply {
+                setReferenceCounted(false)
+            }
+        }
+        wakeLock?.let { if (!it.isHeld) it.acquire() }
+
+        if (wifiLock == null) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "FiberHomeCPE:WifiLock").apply {
+                setReferenceCounted(false)
+            }
+        }
+        wifiLock?.let { if (!it.isHeld) it.acquire() }
+    }
+
+    @Synchronized
     private fun releaseLocks() {
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         try { wifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}

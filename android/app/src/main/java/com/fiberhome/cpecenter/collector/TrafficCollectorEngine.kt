@@ -8,9 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -23,7 +24,9 @@ class TrafficCollectorEngine(
     private val db: TrafficDatabase,
     val api: FiberHomeApiClient,
     private val onAlert: ((String, String) -> Unit)? = null,
-    private val onStatusUpdate: ((String, Long, Long, Long) -> Unit)? = null
+    private val onStatusUpdate: ((String, Long, Long, Long) -> Unit)? = null,
+    private val onStandbyChanged: ((Boolean) -> Unit)? = null,
+    private val isWifiConnected: (() -> Boolean)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopJob: Job? = null
@@ -63,6 +66,9 @@ class TrafficCollectorEngine(
     private val prevOpenWrtRx = HashMap<String, Long>()
 
     private var consecutiveNetErrors = 0
+    private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var powerWakeUntilMs: Long = 0L
+    @Volatile private var lastWakeEventMs: Long = 0L
     private var lastSlowPollMs = 0L
     private var lastHeartbeatMs = 0L
     private var lastAlertDayKey = ""
@@ -79,6 +85,27 @@ class TrafficCollectorEngine(
         if (pass.isNotEmpty()) api.password = pass
     }
 
+    private suspend fun sleepInterruptible(ms: Long) {
+        withTimeoutOrNull(ms) {
+            wakeChannel.receive()
+        }
+    }
+
+    fun wakeFromStandby(reason: String? = null, boostSec: Long = 180L) {
+        val now = System.currentTimeMillis()
+        if (boostSec > 0L) {
+            val until = now + boostSec * 1000L
+            if (until > powerWakeUntilMs) powerWakeUntilMs = until
+        }
+        if (state == "STANDBY_POWER_OFF") {
+            if (!reason.isNullOrBlank() && (now - lastWakeEventMs) > 30_000L) {
+                lastWakeEventMs = now
+                db.recordPowerEvent("WAKE_SIGNAL", reason)
+            }
+            wakeChannel.trySend(Unit)
+        }
+    }
+
     fun start() {
         if (loopJob?.isActive == true) return
         applyConfigFromDb()
@@ -87,41 +114,59 @@ class TrafficCollectorEngine(
             while (isActive) {
                 val mode = db.getSetting("sourceMode", "cpe_api")
                 val pollSec = (db.getSetting("pollIntervalSec", "2").toLongOrNull() ?: 2L).coerceIn(1L, 30L)
-                val standbySec = (db.getSetting("standbyIntervalSec", "15").toLongOrNull() ?: 15L).coerceIn(5L, 120L)
+                val standbySec = (db.getSetting("standbyIntervalSec", "60").toLongOrNull() ?: 60L).coerceIn(5L, 600L)
 
                 try {
                     if (api.password.isBlank()) {
                         state = "AUTH_ERROR"
-                        delay(5000)
+                        sleepInterruptible(5000)
+                        continue
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    val inWakeBoost = nowMs < powerWakeUntilMs
+                    val wifiUp = isWifiConnected?.invoke() ?: true
+                    if (state == "STANDBY_POWER_OFF" && !wifiUp) {
+                        val sleepSec = if (inWakeBoost) 15L else maxOf(standbySec, 300L)
+                        sleepInterruptible(sleepSec * 1000L)
                         continue
                     }
                     pollOnce(mode)
                     if (state == "STANDBY_POWER_OFF") {
                         db.recordPowerEvent("POWER_ON", "LG6151M 已恢复供电并重新连线，开始续采流量")
+                        onStandbyChanged?.invoke(false)
                     }
                     state = "ONLINE"
                     consecutiveNetErrors = 0
-                    delay(pollSec * 1000L)
+                    powerWakeUntilMs = 0L
+                    while (wakeChannel.tryReceive().isSuccess) {}
+                    sleepInterruptible(pollSec * 1000L)
                 } catch (e: CpeSessionExpiredException) {
                     resetIntegrationBaseline()
                     if (e.kickedByOther) {
                         state = "CONFLICT_COOLDOWN"
                         db.recordPowerEvent("SESSION_CONFLICT", "检测到后台在别处登录，退避 30 秒后自动重连")
-                        delay(30_000L)
+                        sleepInterruptible(30_000L)
                     } else {
-                        delay(2000L)
+                        sleepInterruptible(2000L)
                     }
                 } catch (e: CpeAuthException) {
                     state = "AUTH_ERROR"
-                    delay(10_000L)
+                    sleepInterruptible(10_000L)
                 } catch (e: Exception) {
                     consecutiveNetErrors++
                     resetIntegrationBaseline()
                     if (consecutiveNetErrors >= 3 && state != "STANDBY_POWER_OFF") {
                         state = "STANDBY_POWER_OFF"
-                        db.recordPowerEvent("POWER_OFF", "连续 3 次无法连接 LG6151M（可能宿舍熄灯断电），进入低功耗待机")
+                        db.recordPowerEvent("POWER_OFF", "连续 3 次无法连接 LG6151M（可能宿舍熄灯断电），释放唤醒锁并进入深度省电待机")
+                        onStandbyChanged?.invoke(true)
                     }
-                    delay((if (state == "STANDBY_POWER_OFF") standbySec else 3L) * 1000L)
+                    val inWakeBoost = System.currentTimeMillis() < powerWakeUntilMs
+                    val waitSec = when {
+                        state != "STANDBY_POWER_OFF" -> 3L
+                        inWakeBoost -> 15L
+                        else -> standbySec
+                    }
+                    sleepInterruptible(waitSec * 1000L)
                 }
             }
         }
@@ -135,6 +180,10 @@ class TrafficCollectorEngine(
     fun triggerImmediatePoll() {
         stop()
         consecutiveNetErrors = 0
+        powerWakeUntilMs = 0L
+        if (state == "STANDBY_POWER_OFF") {
+            onStandbyChanged?.invoke(false)
+        }
         state = "CONNECTING"
         start()
     }

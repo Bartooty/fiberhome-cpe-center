@@ -751,7 +751,7 @@
     $('cfgUser').value = cfg.cpeUser || 'admin';
     $('cfgPass').value = '';
     $('cfgPollSec').value = cfg.pollIntervalSec || 2;
-    $('cfgStandbySec').value = cfg.standbyIntervalSec || 15;
+    $('cfgStandbySec').value = cfg.standbyIntervalSec || 60;
     $('cfgBillDay').value = cfg.billingStartDay || 1;
     $('cfgAlertDayGb').value = cfg.alertDayGb ?? 0;
     $('cfgAlertMonthGb').value = cfg.alertMonthGb ?? 0;
