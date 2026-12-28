@@ -39,9 +39,37 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Run unit tests & build Debug APK
+      - name: Prepare Release Keystore (if configured in Secrets)
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > /tmp/release-keystore.jks
+            echo "SIGNING_STORE_FILE=/tmp/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "USE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Using fixed Release signing keystore."
+          else
+            echo "USE_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
+            echo "Release signing secrets not set; falling back to Debug APK."
+          fi
+
+      - name: Run unit tests & build APK
         working-directory: android
-        run: gradle testDebugUnitTest assembleDebug
+        shell: bash
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ "$USE_RELEASE_SIGNING" == "true" ]]; then
+            gradle testDebugUnitTest assembleRelease
+          else
+            gradle testDebugUnitTest assembleDebug
+          fi
 
       - name: Package release assets
         shell: bash
@@ -51,7 +79,11 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             VER="dev-${GITHUB_SHA::7}"
           fi
-          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/FiberHome-CPE-Center-${VER}.apk"
+          if [[ "$USE_RELEASE_SIGNING" == "true" ]]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "dist/FiberHome-CPE-Center-${VER}.apk"
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk "dist/FiberHome-CPE-Center-${VER}.apk"
+          fi
           tar -czf "dist/openwrt-probe-${VER}.tar.gz" openwrt-probe
 
       - name: Upload Actions Artifacts

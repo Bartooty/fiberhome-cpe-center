@@ -19,3 +19,12 @@ android/.idea/
 Thumbs.db
 *.log
 .vscode/
+
+# Release signing keystores
+*.jks
+*.keystore
+*.p12
+
+# Temporary download files
+*.xltd
+*.xltd.cfg
