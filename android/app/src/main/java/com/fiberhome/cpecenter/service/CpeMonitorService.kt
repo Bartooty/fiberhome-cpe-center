@@ -184,27 +184,33 @@ class CpeMonitorService : Service() {
 
     @Synchronized
     private fun acquireLocks() {
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FiberHomeCPE:MonitorLock").apply {
-                setReferenceCounted(false)
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FiberHomeCPE:MonitorLock").apply {
+                    setReferenceCounted(false)
+                }
             }
+            wakeLock?.let { if (!it.isHeld) it.acquire() }
+        } catch (_: Exception) {
         }
-        wakeLock?.let { if (!it.isHeld) it.acquire() }
 
-        if (wifiLock == null) {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "FiberHomeCPE:WifiLock").apply {
+                    setReferenceCounted(false)
+                }
             }
-            wifiLock = wm.createWifiLock(mode, "FiberHomeCPE:WifiLock").apply {
-                setReferenceCounted(false)
-            }
+            wifiLock?.let { if (!it.isHeld) it.acquire() }
+        } catch (_: Exception) {
         }
-        wifiLock?.let { if (!it.isHeld) it.acquire() }
     }
 
     @Synchronized

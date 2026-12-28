@@ -16,6 +16,13 @@
     smsThreads: [],
     activeSmsPhone: '',
     modalMac: '',
+    hourlyDay: '',
+    hourlyUserPickedDay: false,
+    hourlyData: null,
+    hourlySelectedHour: -1,
+    modalChartMode: 'hourly',
+    modalHourlyDay: '',
+    modalDailyHist: [],
     diagTimer: null,
     pollTimer: null,
   };
@@ -47,6 +54,14 @@
     if (d > 0) return `${d}天 ${h}小时 ${m}分`;
     if (h > 0) return `${h}小时 ${m}分`;
     return `${m}分 ${s % 60}秒`;
+  }
+
+  function localTodayStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
 
   function fmtTime(ts) {
@@ -314,6 +329,7 @@
       api('/api/traffic/daily?days=14'),
       api('/api/traffic/cpe-settings').catch(() => ({})),
       api('/api/traffic/wifi-stats').catch(() => ({ ssids: [] })),
+      loadTrafficHourly(),
     ]);
 
     const t = data.totals || {};
@@ -361,6 +377,118 @@
     } else {
       $('wifiStatList').textContent = '暂无 Wi-Fi 统计数据';
     }
+  }
+
+  async function loadTrafficHourly(dayStr) {
+    const sel = $('tfHourlyHourSelect');
+    if (sel && sel.options.length === 0) {
+      sel.innerHTML = Array.from({ length: 24 }, (_, h) => {
+        const hh = String(h).padStart(2, '0');
+        return `<option value="${h}">${hh}:00 - ${hh}:59</option>`;
+      }).join('');
+    }
+    const today = localTodayStr();
+    if ($('tfHourlyDate')) $('tfHourlyDate').max = today;
+    if (dayStr !== undefined) {
+      if (dayStr && dayStr !== today) {
+        state.hourlyUserPickedDay = true;
+        state.hourlyDay = dayStr;
+      } else {
+        state.hourlyUserPickedDay = false;
+        state.hourlyDay = today;
+      }
+    } else if (!state.hourlyUserPickedDay || !state.hourlyDay) {
+      state.hourlyDay = today;
+    }
+    const day = state.hourlyDay;
+    if ($('tfHourlyDate') && $('tfHourlyDate').value !== day) $('tfHourlyDate').value = day;
+    const reqDay = day;
+    try {
+      const res = await api(`/api/traffic/hourly?day=${encodeURIComponent(reqDay)}`);
+      if (state.hourlyDay !== reqDay) return;
+      state.hourlyData = res;
+      const hours = res.hours || [];
+      if (state.hourlySelectedHour < 0 || state.hourlySelectedHour > 23) {
+        let latestActive = -1;
+        for (let i = hours.length - 1; i >= 0; i--) {
+          if ((Number(hours[i].totalBytes) || 0) > 0) { latestActive = i; break; }
+        }
+        state.hourlySelectedHour = latestActive >= 0 ? latestActive : new Date().getHours();
+      }
+      renderTrafficHourly();
+    } catch (e) {
+      if ($('tfHourlyTbody')) {
+        $('tfHourlyTbody').innerHTML = `<tr><td colspan="5" class="empty">加载小时明细失败: ${esc(e.message)}</td></tr>`;
+      }
+    }
+  }
+
+  function renderTrafficHourly() {
+    const data = state.hourlyData;
+    const hours = data?.hours || [];
+    if (!hours.length) {
+      $('chartHourlyStack').innerHTML = '<div class="empty">暂无小时级数据</div>';
+      $('tfHourlySelectedTitle').textContent = '暂无小时级数据';
+      $('tfHourlyTbody').innerHTML = '<tr><td colspan="5" class="empty">当前日期暂无分钟级流量记录（系统保留近 7 天明细）</td></tr>';
+      $('tfHourlyTfoot').innerHTML = '';
+      return;
+    }
+    const idx = Math.max(0, Math.min(23, Number(state.hourlySelectedHour) || 0));
+    state.hourlySelectedHour = idx;
+    if ($('tfHourlyHourSelect')) $('tfHourlyHourSelect').value = String(idx);
+    stackedBarChart(
+      $('chartHourlyStack'),
+      hours.map((h) => ({ label: h.label, txBytes: h.txBytes, rxBytes: h.rxBytes })),
+      {
+        height: 220,
+        selectedIdx: idx,
+        onBarClick: (barIdx) => {
+          state.hourlySelectedHour = barIdx;
+          renderTrafficHourly();
+        },
+      }
+    );
+    const cur = hours[idx] || { label: `${String(idx).padStart(2, '0')}:00`, txBytes: 0, rxBytes: 0, totalBytes: 0, devices: [] };
+    const hh = String(idx).padStart(2, '0');
+    const devs = cur.devices || [];
+    const total = Number(cur.totalBytes) || 0;
+    $('tfHourlySelectedTitle').textContent = `${data.day || state.hourlyDay} ${hh}:00 - ${hh}:59 · 共 ${devs.length} 项记录 · 上传 ${fmtBytes(cur.txBytes || 0)} / 下载 ${fmtBytes(cur.rxBytes || 0)} / 合计 ${fmtBytes(total)}`;
+    if (!devs.length) {
+      $('tfHourlyTbody').innerHTML = `<tr><td colspan="5" class="empty">${hh}:00 - ${hh}:59 时段暂无流量记录</td></tr>`;
+      $('tfHourlyTfoot').innerHTML = '';
+      return;
+    }
+    const denom = Math.max(1, total);
+    $('tfHourlyTbody').innerHTML = devs.map((d) => {
+      const displayName = d.isUnattributed ? '未归属 / 短突发流量' : (d.alias || d.devName || d.hostName || d.mac);
+      const pct = Math.min(100, ((Number(d.totalBytes) || 0) / denom) * 100);
+      const txPct = d.totalBytes > 0 ? (d.txBytes / d.totalBytes) * 100 : 0;
+      return `<tr class="${d.isUnattributed ? 'unattr-row' : ''}" ${d.isUnattributed ? '' : `style="cursor:pointer" data-open-mac="${esc(d.mac)}"`}>
+        <td><div class="dev-name-cell">
+          <div class="dev-primary">${esc(displayName)}</div>
+          <div class="dev-meta">${d.isUnattributed ? '轮询间隙突发/路由器自身消耗' : `${esc(d.mac)} · ${esc(d.ip || '-')}`}</div>
+        </div></td>
+        <td class="num c-up">${fmtBytes(d.txBytes)}</td>
+        <td class="num c-down">${fmtBytes(d.rxBytes)}</td>
+        <td class="num"><b>${fmtBytes(d.totalBytes)}</b></td>
+        <td>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="share-bar" title="橙色=上传 蓝色=下载"><span class="tx" style="width:${txPct.toFixed(1)}%"></span><span class="rx" style="width:${(100 - txPct).toFixed(1)}%"></span></div>
+            <span style="font-size:11.5px;font-variant-numeric:tabular-nums">${pct.toFixed(1)}%</span>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+    $('tfHourlyTbody').querySelectorAll('[data-open-mac]').forEach((el) => {
+      el.onclick = () => openDeviceModal(el.dataset.openMac);
+    });
+    $('tfHourlyTfoot').innerHTML = `<tr>
+      <td>该小时合计</td>
+      <td class="num c-up">${fmtBytes(cur.txBytes || 0)}</td>
+      <td class="num c-down">${fmtBytes(cur.rxBytes || 0)}</td>
+      <td class="num c-total">${fmtBytes(total)}</td>
+      <td>100.0%</td>
+    </tr>`;
   }
 
   function renderTrafficTable(totals) {
@@ -484,7 +612,9 @@
 
   // ---------- Device Detail Modal ----------
   async function openDeviceModal(mac) {
+    const prevMac = state.modalMac;
     state.modalMac = mac;
+    if (mac !== prevMac) state.modalHourlyDay = localTodayStr();
     $('deviceModal').classList.add('open');
     $('dmTitle').textContent = '加载中...';
     try {
@@ -508,11 +638,68 @@
       $('dmToggleBlock').textContent = String(d.internetAccess) === '1' ? '恢复上网' : '拉黑断网';
       $('dmToggleBlock').dataset.idx = d.childNodeIdx || '';
       $('dmBindDhcp').dataset.ip = d.ip || '';
-      const series = (d.history || []).map((h) => ({ label: h.label, txBytes: h.txBytes, rxBytes: h.rxBytes }));
-      stackedBarChart($('dmChart'), series, { height: 170 });
+      state.modalDailyHist = (d.history || []).map((h) => ({ label: h.label, txBytes: h.txBytes, rxBytes: h.rxBytes }));
+      const today = localTodayStr();
+      if (!state.modalHourlyDay) state.modalHourlyDay = today;
+      $('dmHourlyDate').max = today;
+      $('dmHourlyDate').value = state.modalHourlyDay;
+      await renderDeviceModalChart();
     } catch (e) {
       toast('加载设备详情失败: ' + e.message, 'err');
     }
+  }
+
+  async function renderDeviceModalChart() {
+    document.querySelectorAll('#dmChartTabs .tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.dmmode === state.modalChartMode);
+    });
+    if (state.modalChartMode === 'daily') {
+      $('dmHourlyDate').style.display = 'none';
+      $('dmHourlyTableWrap').style.display = 'none';
+      stackedBarChart($('dmChart'), state.modalDailyHist || [], { height: 170 });
+      return;
+    }
+    $('dmHourlyDate').style.display = 'inline-block';
+    $('dmHourlyTableWrap').style.display = 'block';
+    const day = state.modalHourlyDay || localTodayStr();
+    const reqMac = state.modalMac;
+    const reqMode = state.modalChartMode;
+    const reqDay = day;
+    const res = await api(`/api/traffic/hourly?day=${encodeURIComponent(reqDay)}&mac=${encodeURIComponent(reqMac)}`);
+    if (state.modalMac !== reqMac || state.modalChartMode !== reqMode || state.modalHourlyDay !== reqDay) return;
+    const hours = res.hours || [];
+    stackedBarChart(
+      $('dmChart'),
+      hours.map((h) => ({ label: h.label, txBytes: h.txBytes, rxBytes: h.rxBytes })),
+      { height: 170 }
+    );
+    const active = hours.filter((h) => (Number(h.totalBytes) || 0) > 0);
+    if (!active.length) {
+      $('dmHourlyTbody').innerHTML = `<tr><td colspan="4" class="empty">${esc(day)} 该设备暂无小时流量记录</td></tr>`;
+      $('dmHourlyTfoot').innerHTML = '';
+      return;
+    }
+    let dayTx = 0;
+    let dayRx = 0;
+    $('dmHourlyTbody').innerHTML = active.map((h) => {
+      const hh = String(h.hour).padStart(2, '0');
+      const tx = Number(h.txBytes) || 0;
+      const rx = Number(h.rxBytes) || 0;
+      dayTx += tx;
+      dayRx += rx;
+      return `<tr>
+        <td>${hh}:00 - ${hh}:59</td>
+        <td class="num c-up">${fmtBytes(tx)}</td>
+        <td class="num c-down">${fmtBytes(rx)}</td>
+        <td class="num"><b>${fmtBytes(tx + rx)}</b></td>
+      </tr>`;
+    }).join('');
+    $('dmHourlyTfoot').innerHTML = `<tr class="summary-row">
+      <td>当日合计</td>
+      <td class="num c-up">${fmtBytes(dayTx)}</td>
+      <td class="num c-down">${fmtBytes(dayRx)}</td>
+      <td class="num c-total">${fmtBytes(dayTx + dayRx)}</td>
+    </tr>`;
   }
 
   // ---------- 4. 5G Signal & SIM ----------
@@ -785,6 +972,24 @@
       };
     });
     $('btnApplyCustomRange').onclick = loadTraffic;
+    bindAsync($('tfHourlyDate'), 'onchange', async () => {
+      state.hourlySelectedHour = -1;
+      await loadTrafficHourly($('tfHourlyDate').value);
+    });
+    $('tfHourlyHourSelect').onchange = () => {
+      state.hourlySelectedHour = Number($('tfHourlyHourSelect').value);
+      renderTrafficHourly();
+    };
+    document.querySelectorAll('#dmChartTabs .tab').forEach((t) => {
+      bindAsync(t, 'onclick', async () => {
+        state.modalChartMode = t.dataset.dmmode;
+        await renderDeviceModalChart();
+      });
+    });
+    bindAsync($('dmHourlyDate'), 'onchange', async () => {
+      state.modalHourlyDay = $('dmHourlyDate').value || localTodayStr();
+      await renderDeviceModalChart();
+    });
     $('btnExportCsv').onclick = () => {
       let url = `/api/traffic/export.csv?range=${encodeURIComponent(state.range)}`;
       if (state.range === 'custom' && $('tfStart').value && $('tfEnd').value) {
@@ -1038,7 +1243,7 @@
         cpeHost: $('cfgHost').value.trim(),
         cpeUser: $('cfgUser').value.trim(),
         pollIntervalSec: Number($('cfgPollSec').value || 2),
-        standbyIntervalSec: Number($('cfgStandbySec').value || 15),
+        standbyIntervalSec: Number($('cfgStandbySec').value || 60),
         billingStartDay: Number($('cfgBillDay').value || 1),
         alertDayGb: Number($('cfgAlertDayGb').value || 0),
         alertMonthGb: Number($('cfgAlertMonthGb').value || 0),

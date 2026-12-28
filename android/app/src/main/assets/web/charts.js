@@ -117,27 +117,48 @@
     }
 
     let bars = '';
-    const labelStep = Math.max(1, Math.ceil(items.length / 8));
+    const maxLabels = Math.max(4, Math.floor(innerW / 44));
+    const labelStep = Math.max(1, Math.ceil(items.length / maxLabels));
+    const lastRegular = Math.floor((items.length - 1) / labelStep) * labelStep;
+    const showLast = (items.length - 1 - lastRegular) >= Math.max(2, Math.ceil(labelStep * 0.6));
+    const hasClick = typeof opts.onBarClick === 'function';
+    const selectedIdx = Number.isInteger(opts.selectedIdx) ? opts.selectedIdx : -1;
     items.forEach((d, idx) => {
       const tx = Math.max(0, Number(d.txBytes) || 0);
       const rx = Math.max(0, Number(d.rxBytes) || 0);
       const rxH = (rx / maxV) * innerH;
       const txH = (tx / maxV) * innerH;
-      const cx = padL + idx * slotW + slotW / 2;
+      const slotX = padL + idx * slotW;
+      const cx = slotX + slotW / 2;
       const x = cx - barW / 2;
       const yRx = padT + innerH - rxH;
       const yTx = yRx - txH;
       const tip = escXml(`${d.label}: 上传 ${fmtBytes(tx)} / 下载 ${fmtBytes(rx)} / 总 ${fmtBytes(tx + rx)}`);
-      bars += `<g><title>${tip}</title>`;
+      const gAttrs = hasClick ? ` data-bar-idx="${idx}" style="cursor:pointer"` : '';
+      bars += `<g${gAttrs}><title>${tip}</title>`;
+      if (idx === selectedIdx) {
+        bars += `<rect x="${(slotX + 1).toFixed(1)}" y="${padT}" width="${Math.max(4, slotW - 2).toFixed(1)}" height="${innerH}" rx="4" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>`;
+      }
+      if (hasClick) {
+        bars += `<rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${innerH}" fill="transparent"/>`;
+      }
       if (rxH > 0) bars += `<rect x="${x.toFixed(1)}" y="${yRx.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, rxH).toFixed(1)}" rx="3" fill="#38bdf8"/>`;
       if (txH > 0) bars += `<rect x="${x.toFixed(1)}" y="${yTx.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, txH).toFixed(1)}" rx="3" fill="#f59e0b"/>`;
       bars += `</g>`;
-      if (idx % labelStep === 0 || idx === items.length - 1) {
-        bars += `<text x="${cx.toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#64748b">${escXml(d.label)}</text>`;
+      if (idx % labelStep === 0 || (idx === items.length - 1 && showLast)) {
+        bars += `<text x="${cx.toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="${idx === selectedIdx ? '#38bdf8' : '#64748b'}" font-weight="${idx === selectedIdx ? '700' : '400'}">${escXml(d.label)}</text>`;
       }
     });
 
     container.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${grid}${bars}</svg>`;
+    if (hasClick) {
+      container.querySelectorAll('[data-bar-idx]').forEach((g) => {
+        g.onclick = () => {
+          const i = Number(g.dataset.barIdx);
+          if (Number.isInteger(i) && items[i]) opts.onBarClick(i, items[i]);
+        };
+      });
+    }
   }
 
   function donutChart(container, items) {

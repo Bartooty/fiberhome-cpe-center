@@ -93,11 +93,11 @@ class TrafficCollectorEngine(
 
     fun wakeFromStandby(reason: String? = null, boostSec: Long = 180L) {
         val now = System.currentTimeMillis()
-        if (boostSec > 0L) {
-            val until = now + boostSec * 1000L
-            if (until > powerWakeUntilMs) powerWakeUntilMs = until
-        }
         if (state == "STANDBY_POWER_OFF") {
+            if (boostSec > 0L) {
+                val until = now + boostSec * 1000L
+                if (until > powerWakeUntilMs) powerWakeUntilMs = until
+            }
             if (!reason.isNullOrBlank() && (now - lastWakeEventMs) > 30_000L) {
                 lastWakeEventMs = now
                 db.recordPowerEvent("WAKE_SIGNAL", reason)

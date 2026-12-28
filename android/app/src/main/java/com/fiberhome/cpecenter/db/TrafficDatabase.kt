@@ -477,6 +477,127 @@ class TrafficDatabase(context: Context) :
         return arr
     }
 
+    fun queryHourlyTraffic(day: String?, mac: String? = null): JSONObject {
+        val targetDate = try {
+            if (!day.isNullOrBlank()) LocalDate.parse(day, DAY_FMT) else LocalDate.now()
+        } catch (_: Exception) {
+            LocalDate.now()
+        }
+        val dayStr = targetDate.format(DAY_FMT)
+        val zone = ZoneId.systemDefault()
+        val startMs = targetDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val endMs = targetDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val hours = JSONArray()
+
+        if (!mac.isNullOrBlank()) {
+            val norm = mac.uppercase()
+            val txArr = LongArray(24)
+            val rxArr = LongArray(24)
+            readableDatabase.rawQuery(
+                """
+                SELECT MIN(bucket_ts), COALESCE(SUM(tx_bytes), 0), COALESCE(SUM(rx_bytes), 0)
+                FROM traffic_samples_minute
+                WHERE mac = ? AND bucket_ts >= ? AND bucket_ts < ?
+                GROUP BY (bucket_ts / 900000)
+                """.trimIndent(),
+                arrayOf(norm, startMs.toString(), endMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val hr = Instant.ofEpochMilli(c.getLong(0)).atZone(zone).hour
+                    if (hr in 0..23) {
+                        txArr[hr] += c.getLong(1)
+                        rxArr[hr] += c.getLong(2)
+                    }
+                }
+            }
+            for (h in 0..23) {
+                val tx = txArr[h]
+                val rx = rxArr[h]
+                hours.put(
+                    JSONObject()
+                        .put("hour", h)
+                        .put("label", "%02d:00".format(h))
+                        .put("txBytes", tx)
+                        .put("rxBytes", rx)
+                        .put("totalBytes", tx + rx)
+                )
+            }
+            return JSONObject().put("day", dayStr).put("mac", norm).put("hours", hours)
+        }
+
+        val hourTx = LongArray(24)
+        val hourRx = LongArray(24)
+        val hourDevMaps = Array(24) { LinkedHashMap<String, JSONObject>() }
+        readableDatabase.rawQuery(
+            """
+            SELECT MIN(s.bucket_ts),
+                   s.mac,
+                   COALESCE(SUM(s.tx_bytes), 0),
+                   COALESCE(SUM(s.rx_bytes), 0),
+                   COALESCE(d.alias, ''),
+                   COALESCE(d.hostname, ''),
+                   COALESCE(d.dev_name, ''),
+                   COALESCE(d.last_ip, '')
+            FROM traffic_samples_minute s
+            LEFT JOIN devices d ON s.mac = d.mac
+            WHERE s.bucket_ts >= ? AND s.bucket_ts < ?
+            GROUP BY (s.bucket_ts / 900000), s.mac
+            """.trimIndent(),
+            arrayOf(startMs.toString(), endMs.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val hr = Instant.ofEpochMilli(c.getLong(0)).atZone(zone).hour
+                if (hr !in 0..23) continue
+                val devMac = c.getString(1) ?: continue
+                val tx = c.getLong(2)
+                val rx = c.getLong(3)
+                val total = tx + rx
+                if (total <= 0L) continue
+                hourTx[hr] += tx
+                hourRx[hr] += rx
+                val map = hourDevMaps[hr]
+                val existing = map[devMac]
+                if (existing == null) {
+                    map[devMac] = JSONObject()
+                        .put("mac", devMac)
+                        .put("alias", c.getString(4) ?: "")
+                        .put("hostName", c.getString(5) ?: "")
+                        .put("devName", c.getString(6) ?: "")
+                        .put("ip", c.getString(7) ?: "")
+                        .put("txBytes", tx)
+                        .put("rxBytes", rx)
+                        .put("totalBytes", total)
+                        .put("isUnattributed", devMac == UNATTRIBUTED_MAC)
+                } else {
+                    val newTx = existing.optLong("txBytes", 0L) + tx
+                    val newRx = existing.optLong("rxBytes", 0L) + rx
+                    existing.put("txBytes", newTx)
+                    existing.put("rxBytes", newRx)
+                    existing.put("totalBytes", newTx + newRx)
+                }
+            }
+        }
+
+        for (h in 0..23) {
+            val sorted = hourDevMaps[h].values.sortedWith(
+                compareBy<JSONObject> { it.optBoolean("isUnattributed", false) }
+                    .thenByDescending { it.optLong("totalBytes", 0L) }
+            )
+            val devArr = JSONArray()
+            for (d in sorted) devArr.put(d)
+            hours.put(
+                JSONObject()
+                    .put("hour", h)
+                    .put("label", "%02d:00".format(h))
+                    .put("txBytes", hourTx[h])
+                    .put("rxBytes", hourRx[h])
+                    .put("totalBytes", hourTx[h] + hourRx[h])
+                    .put("devices", devArr)
+            )
+        }
+        return JSONObject().put("day", dayStr).put("hours", hours)
+    }
+
     fun queryDeviceDetail(mac: String, billingStartDay: Int, live: JSONObject?): JSONObject {
         val norm = mac.uppercase()
         val (mStart, mEnd) = resolveDateRange("month", null, null, billingStartDay)
@@ -536,26 +657,7 @@ class TrafficDatabase(context: Context) :
                 rows.add(JSONObject().put("label", d.substring(5)).put("txBytes", c.getLong(1)).put("rxBytes", c.getLong(2)))
             }
         }
-        if (rows.size <= 1) {
-            val dayStartMs = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            readableDatabase.rawQuery(
-                """
-                SELECT strftime('%H:00', bucket_ts / 1000, 'unixepoch', 'localtime') AS hr,
-                       COALESCE(SUM(tx_bytes), 0), COALESCE(SUM(rx_bytes), 0)
-                FROM traffic_samples_minute
-                WHERE mac=? AND bucket_ts >= ?
-                GROUP BY hr
-                ORDER BY hr ASC
-                """.trimIndent(),
-                arrayOf(norm, dayStartMs.toString())
-            ).use { c ->
-                while (c.moveToNext()) {
-                    hist.put(JSONObject().put("label", c.getString(0)).put("txBytes", c.getLong(1)).put("rxBytes", c.getLong(2)))
-                }
-            }
-        } else {
-            for (i in rows.indices.reversed()) hist.put(rows[i])
-        }
+        for (i in rows.indices.reversed()) hist.put(rows[i])
         res.put("history", hist)
         return res
     }

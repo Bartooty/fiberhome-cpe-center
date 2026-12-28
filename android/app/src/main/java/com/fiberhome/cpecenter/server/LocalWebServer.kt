@@ -166,6 +166,12 @@ class LocalWebServer(
                 jsonResp(Response.Status.OK, JSONObject().put("days", db.queryDailyTotals(days)))
             }
 
+            uri == "/api/traffic/hourly" -> {
+                val day = params["day"]?.firstOrNull()
+                val mac = params["mac"]?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                jsonResp(Response.Status.OK, db.queryHourlyTraffic(day, mac))
+            }
+
             uri == "/api/traffic/export.csv" -> {
                 val range = params["range"]?.firstOrNull() ?: "month"
                 val (s, e) = db.resolveDateRange(range, params["start"]?.firstOrNull(), params["end"]?.firstOrNull(), billDay)

@@ -168,7 +168,7 @@ function loadStore() {
       cpeUser: process.env.CPE_USER || 'admin',
       cpePass: process.env.CPE_PASS || '',
       pollIntervalSec: 2,
-      standbyIntervalSec: 15,
+      standbyIntervalSec: 60,
       billingStartDay: 1,
       alertDayGb: 0,
       alertMonthGb: 0,
@@ -681,6 +681,12 @@ async function pollOnce() {
     runtime.prevOfficialRx = -1;
     runtime.pendingRawTx = {};
     runtime.pendingRawRx = {};
+    if (store.hourly) {
+      const cutoff = todayStr(new Date(Date.now() - 30 * 86400000));
+      for (const k of Object.keys(store.hourly)) {
+        if (k < cutoff) delete store.hourly[k];
+      }
+    }
   }
 
   const ts = await fetchTrafficStats();
@@ -999,13 +1005,6 @@ const server = http.createServer(async (req, res) => {
         if (!v) continue;
         hist.push({ label: day.slice(5), txBytes: v.txBytes, rxBytes: v.rxBytes });
       }
-      if (hist.length <= 1 && store.hourly?.[t]?.[mac]) {
-        hist.length = 0;
-        for (const hr of Object.keys(store.hourly[t][mac]).sort()) {
-          const hv = store.hourly[t][mac][hr];
-          hist.push({ label: hr, txBytes: hv.txBytes, rxBytes: hv.rxBytes });
-        }
-      }
       return sendJson(res, 200, { mac, ...meta, ip: live?.ip || meta.ip || '', childNodeIdx: live?.childNodeIdx || '', maxUsKbps: live?.maxUsKbps || 0, maxDsKbps: live?.maxDsKbps || 0, internetAccess: live?.internetAccess || '2', monthTxBytes: monthTx, monthRxBytes: monthRx, todayTxBytes: todayTx, todayRxBytes: todayRx, history: hist });
     }
     if (p === '/api/traffic/daily') {
@@ -1015,6 +1014,57 @@ const server = http.createServer(async (req, res) => {
         return { day, txBytes: tx, rxBytes: rx, totalBytes: tx + rx };
       });
       return sendJson(res, 200, { days });
+    }
+    if (p === '/api/traffic/hourly') {
+      const rawDay = u.searchParams.get('day') || '';
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(rawDay) ? rawDay : todayStr();
+      const mac = (u.searchParams.get('mac') || '').trim().toUpperCase();
+      const dayBucket = store.hourly?.[day] || {};
+      if (mac) {
+        const devHours = dayBucket[mac] || {};
+        const hours = Array.from({ length: 24 }, (_, h) => {
+          const label = `${String(h).padStart(2, '0')}:00`;
+          const v = devHours[label] || { txBytes: 0, rxBytes: 0 };
+          const txBytes = Number(v.txBytes) || 0;
+          const rxBytes = Number(v.rxBytes) || 0;
+          return { hour: h, label, txBytes, rxBytes, totalBytes: txBytes + rxBytes };
+        });
+        return sendJson(res, 200, { day, mac, hours });
+      }
+      const hours = Array.from({ length: 24 }, (_, h) => {
+        const label = `${String(h).padStart(2, '0')}:00`;
+        let txSum = 0;
+        let rxSum = 0;
+        const devices = [];
+        for (const [devMac, devHours] of Object.entries(dayBucket)) {
+          const v = devHours?.[label];
+          if (!v) continue;
+          const txBytes = Number(v.txBytes) || 0;
+          const rxBytes = Number(v.rxBytes) || 0;
+          const totalBytes = txBytes + rxBytes;
+          if (totalBytes <= 0) continue;
+          txSum += txBytes;
+          rxSum += rxBytes;
+          const meta = store.devices[devMac] || {};
+          devices.push({
+            mac: devMac,
+            alias: meta.alias || '',
+            hostName: meta.hostName || '',
+            devName: meta.devName || '',
+            ip: meta.ip || '',
+            txBytes,
+            rxBytes,
+            totalBytes,
+            isUnattributed: devMac === UNATTR,
+          });
+        }
+        devices.sort((a, b) => {
+          if (a.isUnattributed !== b.isUnattributed) return a.isUnattributed ? 1 : -1;
+          return b.totalBytes - a.totalBytes;
+        });
+        return { hour: h, label, txBytes: txSum, rxBytes: rxSum, totalBytes: txSum + rxSum, devices };
+      });
+      return sendJson(res, 200, { day, hours });
     }
     if (p === '/api/traffic/cpe-settings' && req.method === 'GET') {
       const ts = await fetchTrafficStats();
