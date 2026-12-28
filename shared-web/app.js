@@ -398,6 +398,7 @@
         state.hourlyDay = today;
       }
     } else if (!state.hourlyUserPickedDay || !state.hourlyDay) {
+      if (state.hourlyDay && state.hourlyDay !== today) state.hourlySelectedHour = -1;
       state.hourlyDay = today;
     }
     const day = state.hourlyDay;
@@ -482,7 +483,7 @@
     $('tfHourlyTbody').querySelectorAll('[data-open-mac]').forEach((el) => {
       el.onclick = () => openDeviceModal(el.dataset.openMac);
     });
-    $('tfHourlyTfoot').innerHTML = `<tr>
+    $('tfHourlyTfoot').innerHTML = `<tr class="summary-row">
       <td>该小时合计</td>
       <td class="num c-up">${fmtBytes(cur.txBytes || 0)}</td>
       <td class="num c-down">${fmtBytes(cur.rxBytes || 0)}</td>
