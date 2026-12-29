@@ -25,6 +25,7 @@
     modalDailyHist: [],
     rqStartMs: 0,
     rqEndMs: 0,
+    rqPreset: '1800',
     rqInited: false,
     rqSeq: 0,
     wtTarget: 'start',
@@ -401,14 +402,24 @@
     return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   }
 
-  function initDefaultRange() {
-    if (state.rqInited) return;
+  function applyRangePreset(preset) {
     const now = new Date();
     now.setMilliseconds(0);
     state.rqEndMs = now.getTime();
-    state.rqStartMs = state.rqEndMs - 1800 * 1000;
+    if (preset === 'today') {
+      const z = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      state.rqStartMs = z.getTime();
+    } else {
+      state.rqStartMs = state.rqEndMs - (Number(preset) || 1800) * 1000;
+    }
+    state.rqPreset = preset;
     state.rqInited = true;
     updateRangeButtons();
+  }
+
+  function initDefaultRange() {
+    if (state.rqInited) return;
+    applyRangePreset('1800');
   }
 
   function updateRangeButtons() {
@@ -424,7 +435,7 @@
     const ITEM_H = 44;
     const buildCol = (el, maxVal, key) => {
       if (!el) return;
-      el.innerHTML = Array.from({ length: maxVal + 1 }, (_, v) => `<div class="wheel-item" data-val="${v}">${pad2(v)}</div>`).join('');
+      el.innerHTML = '<div class="wheel-spacer"></div>' + Array.from({ length: maxVal + 1 }, (_, v) => `<div class="wheel-item" data-val="${v}">${pad2(v)}</div>`).join('') + '<div class="wheel-spacer"></div>';
       const updateVisual = () => {
         const idx = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
         state[key] = idx;
@@ -456,24 +467,36 @@
         el.scrollTo({ top: next * ITEM_H, behavior: 'smooth' });
       }, { passive: false });
       let dragging = false;
+      let moved = false;
       let startY = 0;
       let startScroll = 0;
       el.addEventListener('pointerdown', (ev) => {
         if (ev.pointerType !== 'mouse') return;
         dragging = true;
+        moved = false;
         startY = ev.clientY;
         startScroll = el.scrollTop;
-        el.setPointerCapture(ev.pointerId);
       });
       el.addEventListener('pointermove', (ev) => {
         if (!dragging) return;
-        el.scrollTop = startScroll - (ev.clientY - startY);
+        const dy = ev.clientY - startY;
+        if (!moved) {
+          if (Math.abs(dy) <= 4) return;
+          moved = true;
+          el.style.scrollSnapType = 'none';
+          try { el.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+        el.scrollTop = startScroll - dy;
       });
-      const stopDrag = () => {
+      const stopDrag = (ev) => {
         if (!dragging) return;
         dragging = false;
-        const idx = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
-        el.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+        if (moved) {
+          try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
+          el.style.scrollSnapType = '';
+          const idx = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
+          el.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+        }
       };
       el.addEventListener('pointerup', stopDrag);
       el.addEventListener('pointercancel', stopDrag);
@@ -491,8 +514,13 @@
     state.wtS = Math.max(0, Math.min(59, s));
     const apply = (el, val, maxVal) => {
       if (!el) return;
-      if (smooth) el.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
-      else el.scrollTop = val * ITEM_H;
+      if (smooth) {
+        el.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+      } else {
+        el.style.scrollSnapType = 'none';
+        el.scrollTop = val * ITEM_H;
+        requestAnimationFrame(() => { el.style.scrollSnapType = ''; });
+      }
       el.querySelectorAll('.wheel-item').forEach((item, i) => {
         item.classList.toggle('active', i === val);
         item.classList.toggle('near', Math.abs(i - val) === 1);
@@ -527,6 +555,7 @@
 
   async function loadRangeTraffic() {
     initDefaultRange();
+    if (state.rqPreset) applyRangePreset(state.rqPreset);
     if (!$('rqTbody')) return;
     const reqId = ++state.rqSeq;
     const sMs = state.rqStartMs;
@@ -542,8 +571,12 @@
         note.textContent = res.secondDataSinceMs ? `秒级数据始于 ${fmtTime(res.secondDataSinceMs)}` : '精准按秒聚合';
       } else if (res.precision === 'hybrid') {
         badge.className = 'tag amber';
-        badge.textContent = '混合精度 (分钟+秒)';
-        note.textContent = res.secondDataSinceMs ? `${fmtTime(res.secondDataSinceMs)} 起精确到秒` : '前半段分钟级 / 后半段秒级';
+        badge.textContent = '混合精度 (历史+秒)';
+        note.textContent = res.secondDataSinceMs ? `${fmtTime(res.secondDataSinceMs)} 起精确到秒` : '前半段历史粒度 / 后半段秒级';
+      } else if (res.precision === 'hour') {
+        badge.className = 'tag blue';
+        badge.textContent = '小时级回退';
+        note.textContent = res.secondDataSinceMs ? `秒级数据始于 ${fmtTime(res.secondDataSinceMs)}` : '升级前历史自动回退为小时级';
       } else {
         badge.className = 'tag blue';
         badge.textContent = '分钟级回退';
@@ -552,10 +585,12 @@
 
       const totals = res.totals || {};
       const grand = Number(totals.grandTotal) || 0;
+      const totalTxAll = (Number(totals.attributedTx) || 0) + (Number(totals.unattributedTx) || 0);
+      const totalRxAll = (Number(totals.attributedRx) || 0) + (Number(totals.unattributedRx) || 0);
       const unattr = (Number(totals.unattributedTx) || 0) + (Number(totals.unattributedRx) || 0);
       const spanSec = Math.max(1, Math.round((eMs - sMs) / 1000));
-      $('rqSumTx').textContent = fmtBytes(totals.attributedTx || 0);
-      $('rqSumRx').textContent = fmtBytes(totals.attributedRx || 0);
+      $('rqSumTx').textContent = fmtBytes(totalTxAll);
+      $('rqSumRx').textContent = fmtBytes(totalRxAll);
       $('rqSumTotal').textContent = fmtBytes(grand);
       $('rqRangeMeta').textContent = `跨度 ${fmtDur(spanSec)} · ${(res.devices || []).length} 项记录`;
       $('rqUnattrNote').textContent = `未归属/校准差额: ${fmtBytes(unattr)}`;
@@ -1207,18 +1242,7 @@
       bindAsync(chip, 'onclick', async () => {
         document.querySelectorAll('#rqPresets .rq-chip').forEach((c) => c.classList.remove('active'));
         chip.classList.add('active');
-        const p = chip.dataset.rqpreset;
-        const now = new Date();
-        now.setMilliseconds(0);
-        state.rqEndMs = now.getTime();
-        if (p === 'today') {
-          const z = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-          state.rqStartMs = z.getTime();
-        } else {
-          state.rqStartMs = state.rqEndMs - (Number(p) || 1800) * 1000;
-        }
-        state.rqInited = true;
-        updateRangeButtons();
+        applyRangePreset(chip.dataset.rqpreset);
         await loadRangeTraffic();
       });
     });
@@ -1233,9 +1257,14 @@
     $('wtZero').onclick = () => setWheelValues(0, 0, 0, true);
     $('wtEndOfDay').onclick = () => setWheelValues(23, 59, 59, true);
     bindAsync($('wtConfirm'), 'onclick', async () => {
+      const ITEM_H = 44;
+      const liveH = Math.max(0, Math.min(23, Math.round($('wheelH').scrollTop / ITEM_H)));
+      const liveM = Math.max(0, Math.min(59, Math.round($('wheelM').scrollTop / ITEM_H)));
+      const liveS = Math.max(0, Math.min(59, Math.round($('wheelS').scrollTop / ITEM_H)));
+      state.wtH = liveH; state.wtM = liveM; state.wtS = liveS;
       const dStr = $('wtDate').value || localTodayStr();
       const [yy, mm, dd] = dStr.split('-').map(Number);
-      const picked = new Date(yy, (mm || 1) - 1, dd || 1, state.wtH, state.wtM, state.wtS, 0).getTime();
+      const picked = new Date(yy, (mm || 1) - 1, dd || 1, liveH, liveM, liveS, 0).getTime();
       if (state.wtTarget === 'start') state.rqStartMs = picked;
       else state.rqEndMs = picked;
       if (state.rqStartMs > state.rqEndMs) {
@@ -1244,6 +1273,7 @@
         state.rqEndMs = tmp;
         toast('开始时间晚于结束时间，已自动对调', '');
       }
+      state.rqPreset = '';
       document.querySelectorAll('#rqPresets .rq-chip').forEach((c) => c.classList.remove('active'));
       state.rqInited = true;
       updateRangeButtons();
@@ -1594,9 +1624,10 @@
     if (state.page === 'overview') loadOverview();
     else if (state.page === 'devices' && $('devOnlineWrap').style.display !== 'none') loadOnlineDevices();
     else if (state.page === 'traffic' && tickCount % 3 === 0 && state.range !== 'custom') {
+      const modalOpen = $('wheelTimeModal')?.classList.contains('open') || $('deviceModal')?.classList.contains('open');
       const activeEl = document.activeElement;
       const editing = activeEl && $('sec-traffic').contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName);
-      if (!editing) loadTraffic().catch(() => {});
+      if (!editing && !modalOpen) loadTraffic().catch(() => {});
     }
   }, 3000);
 })();

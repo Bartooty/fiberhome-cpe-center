@@ -789,9 +789,12 @@ class TrafficDatabase(context: Context) :
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
         }
 
+        val splitMinMs = if (minSecAvailable != null) ((minSecAvailable / 60L) + 1L) * 60_000L else Long.MAX_VALUE
+        val splitSec = if (minSecAvailable != null) splitMinMs / 1000L else Long.MAX_VALUE
+
         val precision = when {
             minSecAvailable != null && startSec >= minSecAvailable -> "second"
-            minSecAvailable == null || endSec < minSecAvailable -> "minute"
+            minSecAvailable == null || endSec < splitSec -> "minute"
             else -> "hybrid"
         }
 
@@ -808,7 +811,7 @@ class TrafficDatabase(context: Context) :
         if (precision == "minute" && bucketSec < 60L) {
             bucketSec = 60L
         }
-        while (spanSec / bucketSec >= 60L) {
+        while ((endSec / bucketSec) - (startSec / bucketSec) >= 60L) {
             bucketSec *= 2L
         }
 
@@ -863,8 +866,6 @@ class TrafficDatabase(context: Context) :
                 }
             }
             else -> {
-                val splitMinMs = ((minSecAvailable ?: 0L) / 60L) * 60_000L
-                val splitSec = splitMinMs / 1000L
                 if (startMinMs < splitMinMs) {
                     readableDatabase.rawQuery(
                         """

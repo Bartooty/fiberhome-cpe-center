@@ -1099,13 +1099,14 @@ const server = http.createServer(async (req, res) => {
       const spanSec = Math.max(1, endSec - startSec);
       const secs = Array.isArray(store.seconds) ? store.seconds : [];
       const minSecAvailable = secs.length ? secs.reduce((m, s) => Math.min(m, s.tsSec), Infinity) : null;
+      const splitHourSec = minSecAvailable !== null ? (Math.floor(minSecAvailable / 3600) + 1) * 3600 : Infinity;
       const precision = minSecAvailable !== null && startSec >= minSecAvailable
         ? 'second'
-        : (minSecAvailable === null || endSec < minSecAvailable ? 'minute' : 'hybrid');
+        : (minSecAvailable === null || endSec < splitHourSec ? 'hour' : 'hybrid');
 
       let bucketSec = spanSec <= 40 ? 2 : spanSec <= 60 ? 5 : spanSec <= 300 ? 10 : spanSec <= 900 ? 30 : spanSec <= 3600 ? 120 : spanSec <= 14400 ? 600 : spanSec <= 86400 ? 1800 : 3600;
-      if (precision === 'minute' && bucketSec < 3600) bucketSec = 3600;
-      while (Math.floor(spanSec / bucketSec) >= 60) bucketSec *= 2;
+      if (precision === 'hour' && bucketSec < 3600) bucketSec = 3600;
+      while (Math.floor(endSec / bucketSec) - Math.floor(startSec / bucketSec) >= 60) bucketSec *= 2;
 
       const devMap = new Map();
       const seriesMap = new Map();
@@ -1137,10 +1138,9 @@ const server = http.createServer(async (req, res) => {
 
       if (precision === 'second') {
         for (const s of secs) if (s.tsSec >= startSec && s.tsSec <= endSec) acc(s.tsSec, s.mac, Number(s.txBytes) || 0, Number(s.rxBytes) || 0, s.source);
-      } else if (precision === 'minute') {
+      } else if (precision === 'hour') {
         addHourlyRange(startSec, endSec);
       } else {
-        const splitHourSec = Math.floor(minSecAvailable / 3600) * 3600;
         if (startSec < splitHourSec) addHourlyRange(startSec, splitHourSec - 1);
         for (const s of secs) if (s.tsSec >= Math.max(startSec, splitHourSec) && s.tsSec <= endSec) acc(s.tsSec, s.mac, Number(s.txBytes) || 0, Number(s.rxBytes) || 0, s.source);
       }

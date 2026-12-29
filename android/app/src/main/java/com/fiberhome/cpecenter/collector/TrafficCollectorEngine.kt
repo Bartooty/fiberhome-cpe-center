@@ -478,12 +478,12 @@ class TrafficCollectorEngine(
                 var maxIdx = n - 1
                 var maxVal = -1.0
                 for (i in 0 until n) {
-                    val share = ((ticks[i].tx / sumTx) * totalTx).roundToLong().coerceAtLeast(0L)
+                    val share = ((ticks[i].tx / sumTx) * totalTx).toLong().coerceAtLeast(0L)
                     txAlloc[i] = share
                     used += share
                     if (ticks[i].tx > maxVal) { maxVal = ticks[i].tx; maxIdx = i }
                 }
-                txAlloc[maxIdx] = (txAlloc[maxIdx] + (totalTx - used)).coerceAtLeast(0L)
+                txAlloc[maxIdx] = txAlloc[maxIdx] + (totalTx - used)
             } else {
                 txAlloc[n - 1] = totalTx
             }
@@ -494,12 +494,12 @@ class TrafficCollectorEngine(
                 var maxIdx = n - 1
                 var maxVal = -1.0
                 for (i in 0 until n) {
-                    val share = ((ticks[i].rx / sumRx) * totalRx).roundToLong().coerceAtLeast(0L)
+                    val share = ((ticks[i].rx / sumRx) * totalRx).toLong().coerceAtLeast(0L)
                     rxAlloc[i] = share
                     used += share
                     if (ticks[i].rx > maxVal) { maxVal = ticks[i].rx; maxIdx = i }
                 }
-                rxAlloc[maxIdx] = (rxAlloc[maxIdx] + (totalRx - used)).coerceAtLeast(0L)
+                rxAlloc[maxIdx] = rxAlloc[maxIdx] + (totalRx - used)
             } else {
                 rxAlloc[n - 1] = totalRx
             }
