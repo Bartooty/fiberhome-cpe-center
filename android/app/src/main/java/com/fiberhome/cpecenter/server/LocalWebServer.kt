@@ -172,6 +172,21 @@ class LocalWebServer(
                 jsonResp(Response.Status.OK, db.queryHourlyTraffic(day, mac))
             }
 
+            uri == "/api/traffic/range" -> {
+                val startMs = params["startMs"]?.firstOrNull()?.toLongOrNull()
+                val endMs = params["endMs"]?.firstOrNull()?.toLongOrNull()
+                if (startMs == null || endMs == null) {
+                    return jsonResp(Response.Status.BAD_REQUEST, JSONObject().put("error", "缺少有效的 startMs / endMs 参数"))
+                }
+                if (endMs < startMs) {
+                    return jsonResp(Response.Status.BAD_REQUEST, JSONObject().put("error", "结束时间不能早于开始时间"))
+                }
+                if ((endMs - startMs) > 31L * 86_400_000L) {
+                    return jsonResp(Response.Status.BAD_REQUEST, JSONObject().put("error", "单次查询跨度不能超过 31 天"))
+                }
+                jsonResp(Response.Status.OK, db.queryRangeTraffic(startMs, endMs, engine.liveDevices))
+            }
+
             uri == "/api/traffic/export.csv" -> {
                 val range = params["range"]?.firstOrNull() ?: "month"
                 val (s, e) = db.resolveDateRange(range, params["start"]?.firstOrNull(), params["end"]?.firstOrNull(), billDay)

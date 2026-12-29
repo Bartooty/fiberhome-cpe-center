@@ -212,6 +212,70 @@
 
         <div class="card mb-12">
           <div class="card-header">
+            <h2 class="card-title">自定义精确时间段查询（24小时制 · 精确到秒）</h2>
+            <span class="tag blue" id="rqPrecisionBadge">秒级精度</span>
+          </div>
+          <div class="rq-time-row">
+            <button type="button" class="rq-time-btn" id="btnPickStart">
+              <span class="rq-time-label">开始时间（点击滚轮选择）</span>
+              <span class="rq-time-date" id="rqStartDate">-</span>
+              <span class="rq-time-hms" id="rqStartHms">00:00:00</span>
+            </button>
+            <span class="rq-arrow">→</span>
+            <button type="button" class="rq-time-btn" id="btnPickEnd">
+              <span class="rq-time-label">结束时间（点击滚轮选择）</span>
+              <span class="rq-time-date" id="rqEndDate">-</span>
+              <span class="rq-time-hms" id="rqEndHms">00:00:00</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btnRunRangeQuery">🔍 查询该时段</button>
+          </div>
+          <div class="rq-presets" id="rqPresets">
+            <button type="button" class="rq-chip" data-rqpreset="300">近 5 分钟</button>
+            <button type="button" class="rq-chip" data-rqpreset="900">近 15 分钟</button>
+            <button type="button" class="rq-chip active" data-rqpreset="1800">近 30 分钟</button>
+            <button type="button" class="rq-chip" data-rqpreset="3600">近 1 小时</button>
+            <button type="button" class="rq-chip" data-rqpreset="10800">近 3 小时</button>
+            <button type="button" class="rq-chip" data-rqpreset="today">今天全部</button>
+          </div>
+          <div class="grid grid-3 mt-12">
+            <div class="metric-tile">
+              <div class="k">时段上传</div>
+              <div class="v c-up" id="rqSumTx">-</div>
+              <div class="s" id="rqRangeMeta">-</div>
+            </div>
+            <div class="metric-tile">
+              <div class="k">时段下载</div>
+              <div class="v c-down" id="rqSumRx">-</div>
+              <div class="s" id="rqPrecisionNote">保留近 72 小时秒级数据</div>
+            </div>
+            <div class="metric-tile">
+              <div class="k">时段总流量</div>
+              <div class="v c-total" id="rqSumTotal">-</div>
+              <div class="s" id="rqUnattrNote">未归属: -</div>
+            </div>
+          </div>
+          <div class="chart-box mt-12" id="chartRangeStack" style="height:200px"></div>
+          <div class="table-wrap mt-12">
+            <table id="rqTable" style="min-width:460px">
+              <thead>
+                <tr>
+                  <th>设备 / MAC</th>
+                  <th class="num">上传 ↑</th>
+                  <th class="num">下载 ↓</th>
+                  <th class="num">总流量</th>
+                  <th>该时段占比</th>
+                </tr>
+              </thead>
+              <tbody id="rqTbody">
+                <tr><td colspan="5" class="empty">选择起止时间后点击查询...</td></tr>
+              </tbody>
+              <tfoot id="rqTfoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mb-12">
+          <div class="card-header">
             <h2 class="card-title">按小时流量分布（近 7 天每小时各设备明细）</h2>
             <div class="inline-row">
               <input type="date" class="input" id="tfHourlyDate" style="width:145px">
@@ -767,6 +831,37 @@
       <span class="spacer"></span>
       <span class="card-sub" id="dmExtraInfo"></span>
     </div>
+  </div>
+</div>
+
+<!-- iOS-Style 24h HH:MM:SS Drum Wheel Picker Modal -->
+<div class="modal-backdrop" id="wheelTimeModal">
+  <div class="wheel-modal">
+    <div class="wheel-head">
+      <button type="button" class="wheel-circle-btn" id="wtCancel" title="取消">✕</button>
+      <div class="wheel-title" id="wtTitle">选择开始时间</div>
+      <button type="button" class="wheel-circle-btn confirm" id="wtConfirm" title="确定">✓</button>
+    </div>
+    <div class="wheel-date-row">
+      <input type="date" class="input" id="wtDate" style="flex:1">
+      <button type="button" class="btn btn-sm" id="wtNow">此刻</button>
+      <button type="button" class="btn btn-sm" id="wtZero">00:00:00</button>
+      <button type="button" class="btn btn-sm" id="wtEndOfDay">23:59:59</button>
+    </div>
+    <div class="wheel-col-labels">
+      <span>时 (00-23)</span><span></span><span>分 (00-59)</span><span></span><span>秒 (00-59)</span>
+    </div>
+    <div class="wheel-drum-wrap">
+      <div class="wheel-highlight"></div>
+      <div class="wheel-cols">
+        <div class="wheel-col" id="wheelH"></div>
+        <div class="wheel-colon">:</div>
+        <div class="wheel-col" id="wheelM"></div>
+        <div class="wheel-colon">:</div>
+        <div class="wheel-col" id="wheelS"></div>
+      </div>
+    </div>
+    <div class="wheel-preview" id="wtPreview">已选择: <b>00:00:00</b></div>
   </div>
 </div>
 

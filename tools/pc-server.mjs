@@ -179,6 +179,7 @@ function loadStore() {
     devices: {},
     daily: {}, // daily[day][mac] = { txBytes, rxBytes, source }
     hourly: {}, // hourly[day][mac][hour] = { txBytes, rxBytes }
+    seconds: [], // [{ tsSec, mac, txBytes, rxBytes, source }]
     events: [],
     signalHistory: [],
   };
@@ -379,6 +380,21 @@ function addDaily(day, mac, tx, rx, source) {
   if (!store.hourly[day][mac][hr]) store.hourly[day][mac][hr] = { txBytes: 0, rxBytes: 0 };
   store.hourly[day][mac][hr].txBytes += Math.round(tx);
   store.hourly[day][mac][hr].rxBytes += Math.round(rx);
+  if (!Array.isArray(store.seconds)) store.seconds = [];
+  const tsSec = Math.floor(Date.now() / 1000);
+  const rTx = Math.round(tx);
+  const rRx = Math.round(rx);
+  const last = store.seconds[store.seconds.length - 1];
+  if (last && last.tsSec === tsSec && last.mac === mac) {
+    last.txBytes += rTx;
+    last.rxBytes += rRx;
+  } else {
+    store.seconds.push({ tsSec, mac, txBytes: rTx, rxBytes: rRx, source });
+  }
+  if (store.seconds.length > 150000) {
+    const cutoffSec = tsSec - 48 * 3600;
+    store.seconds = store.seconds.filter((s) => s.tsSec >= cutoffSec);
+  }
   scheduleSave();
 }
 
@@ -686,6 +702,10 @@ async function pollOnce() {
       for (const k of Object.keys(store.hourly)) {
         if (k < cutoff) delete store.hourly[k];
       }
+    }
+    if (Array.isArray(store.seconds)) {
+      const cutoffSec = Math.floor(Date.now() / 1000) - 48 * 3600;
+      store.seconds = store.seconds.filter((s) => s.tsSec >= cutoffSec);
     }
   }
 
@@ -1065,6 +1085,103 @@ const server = http.createServer(async (req, res) => {
         return { hour: h, label, txBytes: txSum, rxBytes: rxSum, totalBytes: txSum + rxSum, devices };
       });
       return sendJson(res, 200, { day, hours });
+    }
+    if (p === '/api/traffic/range') {
+      const startMs = Number(u.searchParams.get('startMs'));
+      const endMs = Number(u.searchParams.get('endMs'));
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+        return sendJson(res, 400, { error: '缺少有效的 startMs / endMs 参数' });
+      }
+      if (endMs < startMs) return sendJson(res, 400, { error: '结束时间不能早于开始时间' });
+      if (endMs - startMs > 31 * 86400000) return sendJson(res, 400, { error: '单次查询跨度不能超过 31 天' });
+      const startSec = Math.floor(startMs / 1000);
+      const endSec = Math.max(startSec, Math.floor(endMs / 1000));
+      const spanSec = Math.max(1, endSec - startSec);
+      const secs = Array.isArray(store.seconds) ? store.seconds : [];
+      const minSecAvailable = secs.length ? secs.reduce((m, s) => Math.min(m, s.tsSec), Infinity) : null;
+      const precision = minSecAvailable !== null && startSec >= minSecAvailable
+        ? 'second'
+        : (minSecAvailable === null || endSec < minSecAvailable ? 'minute' : 'hybrid');
+
+      let bucketSec = spanSec <= 40 ? 2 : spanSec <= 60 ? 5 : spanSec <= 300 ? 10 : spanSec <= 900 ? 30 : spanSec <= 3600 ? 120 : spanSec <= 14400 ? 600 : spanSec <= 86400 ? 1800 : 3600;
+      if (precision === 'minute' && bucketSec < 3600) bucketSec = 3600;
+      while (Math.floor(spanSec / bucketSec) >= 60) bucketSec *= 2;
+
+      const devMap = new Map();
+      const seriesMap = new Map();
+      const acc = (tsSec, mac, txBytes, rxBytes, source) => {
+        if (txBytes <= 0 && rxBytes <= 0) return;
+        const d = devMap.get(mac) || { tx: 0, rx: 0, source: source || 'cpe_api' };
+        d.tx += txBytes; d.rx += rxBytes; if (source) d.source = source;
+        devMap.set(mac, d);
+        const bk = Math.floor(tsSec / bucketSec) * bucketSec;
+        const sv = seriesMap.get(bk) || { tx: 0, rx: 0 };
+        sv.tx += txBytes; sv.rx += rxBytes;
+        seriesMap.set(bk, sv);
+      };
+
+      const addHourlyRange = (fromSec, toSec) => {
+        const startHourSec = Math.floor(fromSec / 3600) * 3600;
+        for (let t = startHourSec; t <= toSec; t += 3600) {
+          const dt = new Date(t * 1000);
+          const dk = todayStr(dt);
+          const hk = `${String(dt.getHours()).padStart(2, '0')}:00`;
+          const dbkt = store.hourly?.[dk];
+          if (!dbkt) continue;
+          for (const [mac, hrs] of Object.entries(dbkt)) {
+            const hv = hrs?.[hk];
+            if (hv) acc(t, mac, Number(hv.txBytes) || 0, Number(hv.rxBytes) || 0, 'cpe_api');
+          }
+        }
+      };
+
+      if (precision === 'second') {
+        for (const s of secs) if (s.tsSec >= startSec && s.tsSec <= endSec) acc(s.tsSec, s.mac, Number(s.txBytes) || 0, Number(s.rxBytes) || 0, s.source);
+      } else if (precision === 'minute') {
+        addHourlyRange(startSec, endSec);
+      } else {
+        const splitHourSec = Math.floor(minSecAvailable / 3600) * 3600;
+        if (startSec < splitHourSec) addHourlyRange(startSec, splitHourSec - 1);
+        for (const s of secs) if (s.tsSec >= Math.max(startSec, splitHourSec) && s.tsSec <= endSec) acc(s.tsSec, s.mac, Number(s.txBytes) || 0, Number(s.rxBytes) || 0, s.source);
+      }
+
+      let attributedTx = 0, attributedRx = 0, unattributedTx = 0, unattributedRx = 0;
+      const devices = [];
+      for (const [mac, v] of devMap.entries()) {
+        const isUnattr = mac === UNATTR;
+        if (isUnattr) { unattributedTx += v.tx; unattributedRx += v.rx; }
+        else { attributedTx += v.tx; attributedRx += v.rx; }
+        const meta = store.devices[mac] || {};
+        const live = runtime.liveDevices.get(mac);
+        devices.push({
+          mac, alias: meta.alias || live?.alias || '', hostName: meta.hostName || live?.hostName || '',
+          devName: meta.devName || live?.devName || '', ip: live?.ip || meta.ip || '',
+          txBytes: v.tx, rxBytes: v.rx, totalBytes: v.tx + v.rx, source: v.source,
+          isUnattributed: isUnattr, online: Boolean(live), upBps: live?.upBps || 0, downBps: live?.downBps || 0,
+        });
+      }
+      devices.sort((a, b) => (a.isUnattributed !== b.isUnattributed ? (a.isUnattributed ? 1 : -1) : b.totalBytes - a.totalBytes));
+
+      const series = [];
+      const firstBucket = Math.floor(startSec / bucketSec) * bucketSec;
+      const lastBucket = Math.floor(endSec / bucketSec) * bucketSec;
+      for (let cur = firstBucket; cur <= lastBucket; cur += bucketSec) {
+        const sv = seriesMap.get(cur) || { tx: 0, rx: 0 };
+        const dt = new Date(cur * 1000);
+        const hh = String(dt.getHours()).padStart(2, '0');
+        const mm = String(dt.getMinutes()).padStart(2, '0');
+        const ss = String(dt.getSeconds()).padStart(2, '0');
+        const label = spanSec > 86400
+          ? `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${hh}:${mm}`
+          : bucketSec < 60 ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`;
+        series.push({ tsSec: cur, label, txBytes: sv.tx, rxBytes: sv.rx });
+      }
+      return sendJson(res, 200, {
+        startMs, endMs, precision, bucketSec,
+        secondDataSinceMs: minSecAvailable !== null ? minSecAvailable * 1000 : 0,
+        totals: { attributedTx, attributedRx, attributedTotal: attributedTx + attributedRx, unattributedTx, unattributedRx, grandTotal: attributedTx + attributedRx + unattributedTx + unattributedRx },
+        devices, series,
+      });
     }
     if (p === '/api/traffic/cpe-settings' && req.method === 'GET') {
       const ts = await fetchTrafficStats();

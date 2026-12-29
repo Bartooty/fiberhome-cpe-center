@@ -52,11 +52,14 @@ class TrafficCollectorEngine(
     val liveDevices = ConcurrentHashMap<String, JSONObject>()
     private val speedHistory = CopyOnWriteArrayList<JSONObject>()
 
+    private class RawTick(val tsSec: Long, val tx: Double, val rx: Double)
+
     private var prevSampleMs: Long = 0L
     private val prevHostUpBpsBytes = HashMap<String, Double>()
     private val prevHostDownBpsBytes = HashMap<String, Double>()
     private val pendingRawTx = HashMap<String, Double>()
     private val pendingRawRx = HashMap<String, Double>()
+    private val pendingTicks = HashMap<String, ArrayList<RawTick>>()
 
     private var prevOfficialTodayTx: Long = -1L
     private var prevOfficialTodayRx: Long = -1L
@@ -111,6 +114,7 @@ class TrafficCollectorEngine(
         applyConfigFromDb()
         loopJob = scope.launch {
             db.pruneOldMinuteSamples(7)
+            db.pruneOldSecondSamples(3)
             while (isActive) {
                 val mode = db.getSetting("sourceMode", "cpe_api")
                 val pollSec = (db.getSetting("pollIntervalSec", "2").toLongOrNull() ?: 2L).coerceIn(1L, 30L)
@@ -194,6 +198,7 @@ class TrafficCollectorEngine(
         prevHostDownBpsBytes.clear()
         pendingRawTx.clear()
         pendingRawRx.clear()
+        pendingTicks.clear()
     }
 
     private suspend fun pollOnce(sourceMode: String) {
@@ -205,7 +210,9 @@ class TrafficCollectorEngine(
             prevOfficialTodayRx = -1L
             pendingRawTx.clear()
             pendingRawRx.clear()
+            pendingTicks.clear()
             db.pruneOldMinuteSamples(7)
+            db.pruneOldSecondSamples(3)
         }
 
         val ts = api.fetchTrafficStats()
@@ -273,8 +280,15 @@ class TrafficCollectorEngine(
                     val curDn = d.optDouble("downRaw", 0.0) * speedFactorBytesPerSec
                     val pUp = prevHostUpBpsBytes[mac] ?: curUp
                     val pDn = prevHostDownBpsBytes[mac] ?: curDn
-                    pendingRawTx[mac] = (pendingRawTx[mac] ?: 0.0) + ((pUp + curUp) * 0.5 * dt)
-                    pendingRawRx[mac] = (pendingRawRx[mac] ?: 0.0) + ((pDn + curDn) * 0.5 * dt)
+                    val segTx = (pUp + curUp) * 0.5 * dt
+                    val segRx = (pDn + curDn) * 0.5 * dt
+                    pendingRawTx[mac] = (pendingRawTx[mac] ?: 0.0) + segTx
+                    pendingRawRx[mac] = (pendingRawRx[mac] ?: 0.0) + segRx
+                    if (segTx > 0.0 || segRx > 0.0) {
+                        val list = pendingTicks.getOrPut(mac) { ArrayList() }
+                        list.add(RawTick(now / 1000L, segTx, segRx))
+                        if (list.size > 120) list.removeAt(0)
+                    }
                     prevHostUpBpsBytes[mac] = curUp
                     prevHostDownBpsBytes[mac] = curDn
                 }
@@ -296,6 +310,7 @@ class TrafficCollectorEngine(
                     // Counter loaded real accumulated totals after login/reboot — sync baseline without spike
                     pendingRawTx.clear()
                     pendingRawRx.clear()
+                    pendingTicks.clear()
                     prevOfficialTodayTx = cpeTodayTx
                     prevOfficialTodayRx = cpeTodayRx
                     db.updateCpeDailyTotals(today, cpeTodayTx, cpeTodayRx, cpeMonthTx, cpeMonthRx, 0L, 0L)
@@ -313,6 +328,7 @@ class TrafficCollectorEngine(
             // In openwrt_push or active hybrid mode, clear pending CPE integration baseline to avoid double-counting
             pendingRawTx.clear()
             pendingRawRx.clear()
+            pendingTicks.clear()
             prevOfficialTodayTx = cpeTodayTx
             prevOfficialTodayRx = cpeTodayRx
             db.updateCpeDailyTotals(today, cpeTodayTx, cpeTodayRx, cpeMonthTx, cpeMonthRx, 0L, 0L)
@@ -410,21 +426,97 @@ class TrafficCollectorEngine(
             remRx = 0L
         }
 
+        val secondDeltas = ArrayList<TrafficDatabase.SecondDelta>()
+        val fallbackTsSec = nowMs / 1000L
         for (mac in allMacs) {
             val rTx = (pendingRawTx[mac] ?: 0.0).roundToLong()
             val rRx = (pendingRawRx[mac] ?: 0.0).roundToLong()
-            db.addTrafficDelta(nowMs, mac, allocTxMap[mac] ?: 0L, allocRxMap[mac] ?: 0L, rTx, rRx, "cpe_api")
+            val fTx = allocTxMap[mac] ?: 0L
+            val fRx = allocRxMap[mac] ?: 0L
+            db.addTrafficDelta(nowMs, mac, fTx, fRx, rTx, rRx, "cpe_api", writeSecondSample = false)
+            distributeAcrossTicks(pendingTicks[mac], fTx, fRx, fallbackTsSec, mac, secondDeltas)
         }
 
         val finalUnattrTx = remTx.coerceAtLeast(0L)
         val finalUnattrRx = remRx.coerceAtLeast(0L)
         if (finalUnattrTx > 0L || finalUnattrRx > 0L) {
-            db.addTrafficDelta(nowMs, TrafficDatabase.UNATTRIBUTED_MAC, finalUnattrTx, finalUnattrRx, 0L, 0L, "cpe_api")
+            db.addTrafficDelta(nowMs, TrafficDatabase.UNATTRIBUTED_MAC, finalUnattrTx, finalUnattrRx, 0L, 0L, "cpe_api", writeSecondSample = false)
+            secondDeltas.add(TrafficDatabase.SecondDelta(fallbackTsSec, TrafficDatabase.UNATTRIBUTED_MAC, finalUnattrTx, finalUnattrRx, "cpe_api"))
+        }
+        if (secondDeltas.isNotEmpty()) {
+            db.addSecondDeltasBatch(secondDeltas)
         }
 
         pendingRawTx.clear()
         pendingRawRx.clear()
+        pendingTicks.clear()
         db.updateCpeDailyTotals(day, cpeTodayTx, cpeTodayRx, cpeMonthTx, cpeMonthRx, officialDTx, officialDRx)
+    }
+
+    private fun distributeAcrossTicks(
+        ticks: List<RawTick>?,
+        totalTx: Long,
+        totalRx: Long,
+        fallbackTsSec: Long,
+        mac: String,
+        out: MutableList<TrafficDatabase.SecondDelta>
+    ) {
+        if (totalTx <= 0L && totalRx <= 0L) return
+        if (ticks.isNullOrEmpty()) {
+            out.add(TrafficDatabase.SecondDelta(fallbackTsSec, mac, totalTx, totalRx, "cpe_api"))
+            return
+        }
+        val n = ticks.size
+        val sumTx = ticks.sumOf { it.tx }
+        val sumRx = ticks.sumOf { it.rx }
+        val txAlloc = LongArray(n)
+        val rxAlloc = LongArray(n)
+
+        if (totalTx > 0L) {
+            if (sumTx > 0.0) {
+                var used = 0L
+                var maxIdx = n - 1
+                var maxVal = -1.0
+                for (i in 0 until n) {
+                    val share = ((ticks[i].tx / sumTx) * totalTx).roundToLong().coerceAtLeast(0L)
+                    txAlloc[i] = share
+                    used += share
+                    if (ticks[i].tx > maxVal) { maxVal = ticks[i].tx; maxIdx = i }
+                }
+                txAlloc[maxIdx] = (txAlloc[maxIdx] + (totalTx - used)).coerceAtLeast(0L)
+            } else {
+                txAlloc[n - 1] = totalTx
+            }
+        }
+        if (totalRx > 0L) {
+            if (sumRx > 0.0) {
+                var used = 0L
+                var maxIdx = n - 1
+                var maxVal = -1.0
+                for (i in 0 until n) {
+                    val share = ((ticks[i].rx / sumRx) * totalRx).roundToLong().coerceAtLeast(0L)
+                    rxAlloc[i] = share
+                    used += share
+                    if (ticks[i].rx > maxVal) { maxVal = ticks[i].rx; maxIdx = i }
+                }
+                rxAlloc[maxIdx] = (rxAlloc[maxIdx] + (totalRx - used)).coerceAtLeast(0L)
+            } else {
+                rxAlloc[n - 1] = totalRx
+            }
+        }
+
+        val merged = LinkedHashMap<Long, LongArray>()
+        for (i in 0 until n) {
+            val tx = txAlloc[i]
+            val rx = rxAlloc[i]
+            if (tx <= 0L && rx <= 0L) continue
+            val pair = merged.getOrPut(ticks[i].tsSec) { LongArray(2) }
+            pair[0] += tx
+            pair[1] += rx
+        }
+        for ((tsSec, pair) in merged) {
+            out.add(TrafficDatabase.SecondDelta(tsSec, mac, pair[0], pair[1], "cpe_api"))
+        }
     }
 
     fun ingestOpenWrtMetrics(payload: JSONObject): JSONObject {

@@ -23,6 +23,15 @@
     modalChartMode: 'hourly',
     modalHourlyDay: '',
     modalDailyHist: [],
+    rqStartMs: 0,
+    rqEndMs: 0,
+    rqInited: false,
+    rqSeq: 0,
+    wtTarget: 'start',
+    wtH: 0,
+    wtM: 0,
+    wtS: 0,
+    wtInited: false,
     diagTimer: null,
     pollTimer: null,
   };
@@ -330,6 +339,7 @@
       api('/api/traffic/cpe-settings').catch(() => ({})),
       api('/api/traffic/wifi-stats').catch(() => ({ ssids: [] })),
       loadTrafficHourly(),
+      loadRangeTraffic(),
     ]);
 
     const t = data.totals || {};
@@ -376,6 +386,223 @@
         </div>`).join('');
     } else {
       $('wifiStatList').textContent = '暂无 Wi-Fi 统计数据';
+    }
+  }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+
+  function formatDatePart(ms) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function formatHmsPart(ms) {
+    const d = new Date(ms);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function initDefaultRange() {
+    if (state.rqInited) return;
+    const now = new Date();
+    now.setMilliseconds(0);
+    state.rqEndMs = now.getTime();
+    state.rqStartMs = state.rqEndMs - 1800 * 1000;
+    state.rqInited = true;
+    updateRangeButtons();
+  }
+
+  function updateRangeButtons() {
+    if (!$('rqStartDate')) return;
+    $('rqStartDate').textContent = formatDatePart(state.rqStartMs);
+    $('rqStartHms').textContent = formatHmsPart(state.rqStartMs);
+    $('rqEndDate').textContent = formatDatePart(state.rqEndMs);
+    $('rqEndHms').textContent = formatHmsPart(state.rqEndMs);
+  }
+
+  function initWheelPickers() {
+    if (state.wtInited) return;
+    const ITEM_H = 44;
+    const buildCol = (el, maxVal, key) => {
+      if (!el) return;
+      el.innerHTML = Array.from({ length: maxVal + 1 }, (_, v) => `<div class="wheel-item" data-val="${v}">${pad2(v)}</div>`).join('');
+      const updateVisual = () => {
+        const idx = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
+        state[key] = idx;
+        el.querySelectorAll('.wheel-item').forEach((item, i) => {
+          item.classList.toggle('active', i === idx);
+          item.classList.toggle('near', Math.abs(i - idx) === 1);
+        });
+        updateWheelPreview();
+      };
+      let raf = 0;
+      el.addEventListener('scroll', () => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          updateVisual();
+        });
+      }, { passive: true });
+      el.addEventListener('click', (ev) => {
+        const item = ev.target.closest('.wheel-item');
+        if (!item) return;
+        const v = Number(item.dataset.val);
+        el.scrollTo({ top: v * ITEM_H, behavior: 'smooth' });
+      });
+      el.addEventListener('wheel', (ev) => {
+        ev.preventDefault();
+        const dir = ev.deltaY > 0 ? 1 : -1;
+        const cur = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
+        const next = Math.max(0, Math.min(maxVal, cur + dir));
+        el.scrollTo({ top: next * ITEM_H, behavior: 'smooth' });
+      }, { passive: false });
+      let dragging = false;
+      let startY = 0;
+      let startScroll = 0;
+      el.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType !== 'mouse') return;
+        dragging = true;
+        startY = ev.clientY;
+        startScroll = el.scrollTop;
+        el.setPointerCapture(ev.pointerId);
+      });
+      el.addEventListener('pointermove', (ev) => {
+        if (!dragging) return;
+        el.scrollTop = startScroll - (ev.clientY - startY);
+      });
+      const stopDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        const idx = Math.max(0, Math.min(maxVal, Math.round(el.scrollTop / ITEM_H)));
+        el.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+      };
+      el.addEventListener('pointerup', stopDrag);
+      el.addEventListener('pointercancel', stopDrag);
+    };
+    buildCol($('wheelH'), 23, 'wtH');
+    buildCol($('wheelM'), 59, 'wtM');
+    buildCol($('wheelS'), 59, 'wtS');
+    state.wtInited = true;
+  }
+
+  function setWheelValues(h, m, s, smooth = false) {
+    const ITEM_H = 44;
+    state.wtH = Math.max(0, Math.min(23, h));
+    state.wtM = Math.max(0, Math.min(59, m));
+    state.wtS = Math.max(0, Math.min(59, s));
+    const apply = (el, val, maxVal) => {
+      if (!el) return;
+      if (smooth) el.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+      else el.scrollTop = val * ITEM_H;
+      el.querySelectorAll('.wheel-item').forEach((item, i) => {
+        item.classList.toggle('active', i === val);
+        item.classList.toggle('near', Math.abs(i - val) === 1);
+      });
+    };
+    apply($('wheelH'), state.wtH, 23);
+    apply($('wheelM'), state.wtM, 59);
+    apply($('wheelS'), state.wtS, 59);
+    updateWheelPreview();
+  }
+
+  function updateWheelPreview() {
+    if (!$('wtPreview')) return;
+    const dStr = $('wtDate')?.value || localTodayStr();
+    $('wtPreview').innerHTML = `已选择: <b>${esc(dStr)} ${pad2(state.wtH)}:${pad2(state.wtM)}:${pad2(state.wtS)}</b>`;
+  }
+
+  function openWheelPicker(target) {
+    initWheelPickers();
+    state.wtTarget = target;
+    $('wtTitle').textContent = target === 'start' ? '选择开始时间 (24h)' : '选择结束时间 (24h)';
+    const curMs = target === 'start' ? state.rqStartMs : state.rqEndMs;
+    const d = new Date(curMs || Date.now());
+    const today = localTodayStr();
+    $('wtDate').max = today;
+    $('wtDate').value = formatDatePart(d.getTime());
+    $('wheelTimeModal').classList.add('open');
+    requestAnimationFrame(() => {
+      setWheelValues(d.getHours(), d.getMinutes(), d.getSeconds(), false);
+    });
+  }
+
+  async function loadRangeTraffic() {
+    initDefaultRange();
+    if (!$('rqTbody')) return;
+    const reqId = ++state.rqSeq;
+    const sMs = state.rqStartMs;
+    const eMs = state.rqEndMs;
+    try {
+      const res = await api(`/api/traffic/range?startMs=${encodeURIComponent(sMs)}&endMs=${encodeURIComponent(eMs)}`);
+      if (reqId !== state.rqSeq) return;
+      const badge = $('rqPrecisionBadge');
+      const note = $('rqPrecisionNote');
+      if (res.precision === 'second') {
+        badge.className = 'tag green';
+        badge.textContent = '秒级精度 (1–2s)';
+        note.textContent = res.secondDataSinceMs ? `秒级数据始于 ${fmtTime(res.secondDataSinceMs)}` : '精准按秒聚合';
+      } else if (res.precision === 'hybrid') {
+        badge.className = 'tag amber';
+        badge.textContent = '混合精度 (分钟+秒)';
+        note.textContent = res.secondDataSinceMs ? `${fmtTime(res.secondDataSinceMs)} 起精确到秒` : '前半段分钟级 / 后半段秒级';
+      } else {
+        badge.className = 'tag blue';
+        badge.textContent = '分钟级回退';
+        note.textContent = res.secondDataSinceMs ? `秒级数据始于 ${fmtTime(res.secondDataSinceMs)}` : '升级前历史自动回退为分钟级';
+      }
+
+      const totals = res.totals || {};
+      const grand = Number(totals.grandTotal) || 0;
+      const unattr = (Number(totals.unattributedTx) || 0) + (Number(totals.unattributedRx) || 0);
+      const spanSec = Math.max(1, Math.round((eMs - sMs) / 1000));
+      $('rqSumTx').textContent = fmtBytes(totals.attributedTx || 0);
+      $('rqSumRx').textContent = fmtBytes(totals.attributedRx || 0);
+      $('rqSumTotal').textContent = fmtBytes(grand);
+      $('rqRangeMeta').textContent = `跨度 ${fmtDur(spanSec)} · ${(res.devices || []).length} 项记录`;
+      $('rqUnattrNote').textContent = `未归属/校准差额: ${fmtBytes(unattr)}`;
+
+      stackedBarChart($('chartRangeStack'), res.series || [], { height: 200 });
+
+      const devs = res.devices || [];
+      if (!devs.length) {
+        $('rqTbody').innerHTML = '<tr><td colspan="5" class="empty">该时间段暂无流量记录（提示：升级 v1.0.3 后新采集的数据才会精确到秒）</td></tr>';
+        $('rqTfoot').innerHTML = '';
+        return;
+      }
+      const denom = Math.max(1, grand);
+      $('rqTbody').innerHTML = devs.map((d) => {
+        const displayName = d.isUnattributed ? '未归属 / 短突发流量' : (d.alias || d.devName || d.hostName || d.mac);
+        const pct = Math.min(100, ((Number(d.totalBytes) || 0) / denom) * 100);
+        const txPct = d.totalBytes > 0 ? (d.txBytes / d.totalBytes) * 100 : 0;
+        return `<tr class="${d.isUnattributed ? 'unattr-row' : ''}" ${d.isUnattributed ? '' : `style="cursor:pointer" data-open-mac="${esc(d.mac)}"`}>
+          <td><div class="dev-name-cell">
+            <div class="dev-primary">${esc(displayName)} ${d.online ? '<span class="tag green">在线</span>' : ''}</div>
+            <div class="dev-meta">${d.isUnattributed ? '轮询间隙突发/路由器自身消耗' : `${esc(d.mac)} · ${esc(d.ip || '-')}`}</div>
+          </div></td>
+          <td class="num c-up">${fmtBytes(d.txBytes)}</td>
+          <td class="num c-down">${fmtBytes(d.rxBytes)}</td>
+          <td class="num"><b>${fmtBytes(d.totalBytes)}</b></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="share-bar" title="橙色=上传 蓝色=下载"><span class="tx" style="width:${txPct.toFixed(1)}%"></span><span class="rx" style="width:${(100 - txPct).toFixed(1)}%"></span></div>
+              <span style="font-size:11.5px;font-variant-numeric:tabular-nums">${pct.toFixed(1)}%</span>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+      $('rqTbody').querySelectorAll('[data-open-mac]').forEach((el) => {
+        el.onclick = () => openDeviceModal(el.dataset.openMac);
+      });
+      $('rqTfoot').innerHTML = `<tr class="summary-row">
+        <td>该时段合计</td>
+        <td class="num c-up">${fmtBytes((totals.attributedTx || 0) + (totals.unattributedTx || 0))}</td>
+        <td class="num c-down">${fmtBytes((totals.attributedRx || 0) + (totals.unattributedRx || 0))}</td>
+        <td class="num c-total">${fmtBytes(grand)}</td>
+        <td>100.0%</td>
+      </tr>`;
+    } catch (e) {
+      if (reqId !== state.rqSeq) return;
+      $('rqTbody').innerHTML = `<tr><td colspan="5" class="empty">查询失败: ${esc(e.message)}</td></tr>`;
+      $('rqTfoot').innerHTML = '';
     }
   }
 
@@ -973,6 +1200,56 @@
       };
     });
     $('btnApplyCustomRange').onclick = loadTraffic;
+    $('btnPickStart').onclick = () => openWheelPicker('start');
+    $('btnPickEnd').onclick = () => openWheelPicker('end');
+    bindAsync($('btnRunRangeQuery'), 'onclick', loadRangeTraffic);
+    document.querySelectorAll('#rqPresets .rq-chip').forEach((chip) => {
+      bindAsync(chip, 'onclick', async () => {
+        document.querySelectorAll('#rqPresets .rq-chip').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        const p = chip.dataset.rqpreset;
+        const now = new Date();
+        now.setMilliseconds(0);
+        state.rqEndMs = now.getTime();
+        if (p === 'today') {
+          const z = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+          state.rqStartMs = z.getTime();
+        } else {
+          state.rqStartMs = state.rqEndMs - (Number(p) || 1800) * 1000;
+        }
+        state.rqInited = true;
+        updateRangeButtons();
+        await loadRangeTraffic();
+      });
+    });
+    $('wtCancel').onclick = () => $('wheelTimeModal').classList.remove('open');
+    $('wheelTimeModal').onclick = (e) => { if (e.target === $('wheelTimeModal')) $('wheelTimeModal').classList.remove('open'); };
+    $('wtDate').onchange = updateWheelPreview;
+    $('wtNow').onclick = () => {
+      const n = new Date();
+      $('wtDate').value = formatDatePart(n.getTime());
+      setWheelValues(n.getHours(), n.getMinutes(), n.getSeconds(), true);
+    };
+    $('wtZero').onclick = () => setWheelValues(0, 0, 0, true);
+    $('wtEndOfDay').onclick = () => setWheelValues(23, 59, 59, true);
+    bindAsync($('wtConfirm'), 'onclick', async () => {
+      const dStr = $('wtDate').value || localTodayStr();
+      const [yy, mm, dd] = dStr.split('-').map(Number);
+      const picked = new Date(yy, (mm || 1) - 1, dd || 1, state.wtH, state.wtM, state.wtS, 0).getTime();
+      if (state.wtTarget === 'start') state.rqStartMs = picked;
+      else state.rqEndMs = picked;
+      if (state.rqStartMs > state.rqEndMs) {
+        const tmp = state.rqStartMs;
+        state.rqStartMs = state.rqEndMs;
+        state.rqEndMs = tmp;
+        toast('开始时间晚于结束时间，已自动对调', '');
+      }
+      document.querySelectorAll('#rqPresets .rq-chip').forEach((c) => c.classList.remove('active'));
+      state.rqInited = true;
+      updateRangeButtons();
+      $('wheelTimeModal').classList.remove('open');
+      await loadRangeTraffic();
+    });
     bindAsync($('tfHourlyDate'), 'onchange', async () => {
       state.hourlySelectedHour = -1;
       await loadTrafficHourly($('tfHourlyDate').value);

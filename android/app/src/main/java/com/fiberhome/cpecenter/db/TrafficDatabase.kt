@@ -13,11 +13,22 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class TrafficDatabase(context: Context) :
-    SQLiteOpenHelper(context, "cpe_traffic.db", null, 1) {
+    SQLiteOpenHelper(context, "cpe_traffic.db", null, 2) {
+
+    data class SecondDelta(
+        val tsSec: Long,
+        val mac: String,
+        val txBytes: Long,
+        val rxBytes: Long,
+        val source: String = "cpe_api"
+    )
 
     companion object {
         const val UNATTRIBUTED_MAC = "__UNATTRIBUTED__"
         private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+        private val TIME_HMS_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+        private val TIME_HM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+        private val DATE_HM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -113,6 +124,18 @@ class TrafficDatabase(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS traffic_samples_second (
+                ts_sec INTEGER NOT NULL,
+                mac TEXT NOT NULL,
+                tx_bytes INTEGER NOT NULL DEFAULT 0,
+                rx_bytes INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'cpe_api',
+                PRIMARY KEY (ts_sec, mac)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS kv_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -121,7 +144,22 @@ class TrafficDatabase(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS traffic_samples_second (
+                    ts_sec INTEGER NOT NULL,
+                    mac TEXT NOT NULL,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'cpe_api',
+                    PRIMARY KEY (ts_sec, mac)
+                )
+                """.trimIndent()
+            )
+        }
+    }
 
     fun getSetting(key: String, defaultValue: String = ""): String {
         readableDatabase.rawQuery("SELECT value FROM kv_settings WHERE key=?", arrayOf(key)).use { c ->
@@ -218,11 +256,13 @@ class TrafficDatabase(context: Context) :
         rxBytes: Long,
         rawTxBytes: Long = txBytes,
         rawRxBytes: Long = rxBytes,
-        source: String = "cpe_api"
+        source: String = "cpe_api",
+        writeSecondSample: Boolean = true
     ) {
         if (txBytes <= 0L && rxBytes <= 0L && rawTxBytes <= 0L && rawRxBytes <= 0L) return
         val norm = mac.uppercase()
         val bucketTs = (tsMs / 60_000L) * 60_000L
+        val tsSec = tsMs / 1000L
         val day = Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault()).toLocalDate().format(DAY_FMT)
         val db = writableDatabase
         db.beginTransaction()
@@ -243,6 +283,39 @@ class TrafficDatabase(context: Context) :
                 "UPDATE traffic_daily SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, raw_tx_bytes = raw_tx_bytes + ?, raw_rx_bytes = raw_rx_bytes + ?, source = ? WHERE day = ? AND mac = ?",
                 arrayOf(txBytes, rxBytes, rawTxBytes, rawRxBytes, source, day, norm)
             )
+            if (writeSecondSample && (txBytes > 0L || rxBytes > 0L)) {
+                db.execSQL(
+                    "INSERT OR IGNORE INTO traffic_samples_second(ts_sec, mac, tx_bytes, rx_bytes, source) VALUES(?, ?, 0, 0, ?)",
+                    arrayOf(tsSec, norm, source)
+                )
+                db.execSQL(
+                    "UPDATE traffic_samples_second SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, source = ? WHERE ts_sec = ? AND mac = ?",
+                    arrayOf(txBytes, rxBytes, source, tsSec, norm)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun addSecondDeltasBatch(deltas: List<SecondDelta>) {
+        if (deltas.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (d in deltas) {
+                if (d.txBytes <= 0L && d.rxBytes <= 0L) continue
+                val norm = d.mac.uppercase()
+                db.execSQL(
+                    "INSERT OR IGNORE INTO traffic_samples_second(ts_sec, mac, tx_bytes, rx_bytes, source) VALUES(?, ?, 0, 0, ?)",
+                    arrayOf(d.tsSec, norm, d.source)
+                )
+                db.execSQL(
+                    "UPDATE traffic_samples_second SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, source = ? WHERE ts_sec = ? AND mac = ?",
+                    arrayOf(d.txBytes, d.rxBytes, d.source, d.tsSec, norm)
+                )
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -694,5 +767,244 @@ class TrafficDatabase(context: Context) :
     fun pruneOldMinuteSamples(daysToKeep: Long = 7) {
         val cutoff = System.currentTimeMillis() - daysToKeep * 86_400_000L
         writableDatabase.delete("traffic_samples_minute", "bucket_ts < ?", arrayOf(cutoff.toString()))
+    }
+
+    fun pruneOldSecondSamples(daysToKeep: Long = 3) {
+        val cutoffSec = (System.currentTimeMillis() / 1000L) - daysToKeep * 86_400L
+        writableDatabase.delete("traffic_samples_second", "ts_sec < ?", arrayOf(cutoffSec.toString()))
+    }
+
+    fun queryRangeTraffic(startMs: Long, endMs: Long, liveDevices: Map<String, JSONObject>): JSONObject {
+        val sMs = minOf(startMs, endMs)
+        val eMs = maxOf(startMs, endMs)
+        val startSec = sMs / 1000L
+        val endSec = maxOf(startSec, eMs / 1000L)
+        val spanSec = maxOf(1L, endSec - startSec)
+        val zone = ZoneId.systemDefault()
+
+        val minSecAvailable: Long? = readableDatabase.rawQuery(
+            "SELECT MIN(ts_sec) FROM traffic_samples_second",
+            null
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+
+        val precision = when {
+            minSecAvailable != null && startSec >= minSecAvailable -> "second"
+            minSecAvailable == null || endSec < minSecAvailable -> "minute"
+            else -> "hybrid"
+        }
+
+        var bucketSec = when {
+            spanSec <= 40L -> 2L
+            spanSec <= 60L -> 5L
+            spanSec <= 300L -> 10L
+            spanSec <= 900L -> 30L
+            spanSec <= 3600L -> 120L
+            spanSec <= 14400L -> 600L
+            spanSec <= 86400L -> 1800L
+            else -> 3600L
+        }
+        if (precision == "minute" && bucketSec < 60L) {
+            bucketSec = 60L
+        }
+        while (spanSec / bucketSec >= 60L) {
+            bucketSec *= 2L
+        }
+
+        val devMap = HashMap<String, LongArray>()
+        val devSource = HashMap<String, String>()
+        val seriesMap = HashMap<Long, LongArray>()
+
+        fun accumulate(tsSec: Long, mac: String, tx: Long, rx: Long, src: String) {
+            if (tx <= 0L && rx <= 0L) return
+            val dv = devMap.getOrPut(mac) { LongArray(2) }
+            dv[0] += tx
+            dv[1] += rx
+            if (src.isNotBlank()) devSource[mac] = src
+            val bKey = (tsSec / bucketSec) * bucketSec
+            val sv = seriesMap.getOrPut(bKey) { LongArray(2) }
+            sv[0] += tx
+            sv[1] += rx
+        }
+
+        val startMinMs = (sMs / 60_000L) * 60_000L
+        val endMinMs = (eMs / 60_000L) * 60_000L
+
+        when (precision) {
+            "second" -> {
+                readableDatabase.rawQuery(
+                    """
+                    SELECT ts_sec, mac, tx_bytes, rx_bytes, source
+                    FROM traffic_samples_second
+                    WHERE ts_sec >= ? AND ts_sec <= ?
+                    """.trimIndent(),
+                    arrayOf(startSec.toString(), endSec.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val m = c.getString(1) ?: continue
+                        accumulate(c.getLong(0), m, c.getLong(2), c.getLong(3), c.getString(4) ?: "cpe_api")
+                    }
+                }
+            }
+            "minute" -> {
+                readableDatabase.rawQuery(
+                    """
+                    SELECT bucket_ts, mac, tx_bytes, rx_bytes, source
+                    FROM traffic_samples_minute
+                    WHERE bucket_ts >= ? AND bucket_ts <= ?
+                    """.trimIndent(),
+                    arrayOf(startMinMs.toString(), endMinMs.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val m = c.getString(1) ?: continue
+                        accumulate(c.getLong(0) / 1000L, m, c.getLong(2), c.getLong(3), c.getString(4) ?: "cpe_api")
+                    }
+                }
+            }
+            else -> {
+                val splitMinMs = ((minSecAvailable ?: 0L) / 60L) * 60_000L
+                val splitSec = splitMinMs / 1000L
+                if (startMinMs < splitMinMs) {
+                    readableDatabase.rawQuery(
+                        """
+                        SELECT bucket_ts, mac, tx_bytes, rx_bytes, source
+                        FROM traffic_samples_minute
+                        WHERE bucket_ts >= ? AND bucket_ts < ?
+                        """.trimIndent(),
+                        arrayOf(startMinMs.toString(), splitMinMs.toString())
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val m = c.getString(1) ?: continue
+                            accumulate(c.getLong(0) / 1000L, m, c.getLong(2), c.getLong(3), c.getString(4) ?: "cpe_api")
+                        }
+                    }
+                }
+                val secFrom = maxOf(startSec, splitSec)
+                if (secFrom <= endSec) {
+                    readableDatabase.rawQuery(
+                        """
+                        SELECT ts_sec, mac, tx_bytes, rx_bytes, source
+                        FROM traffic_samples_second
+                        WHERE ts_sec >= ? AND ts_sec <= ?
+                        """.trimIndent(),
+                        arrayOf(secFrom.toString(), endSec.toString())
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val m = c.getString(1) ?: continue
+                            accumulate(c.getLong(0), m, c.getLong(2), c.getLong(3), c.getString(4) ?: "cpe_api")
+                        }
+                    }
+                }
+            }
+        }
+
+        val metaMap = HashMap<String, JSONObject>()
+        if (devMap.isNotEmpty()) {
+            readableDatabase.rawQuery(
+                "SELECT mac, alias, hostname, dev_name, last_ip FROM devices",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val m = c.getString(0) ?: continue
+                    metaMap[m] = JSONObject()
+                        .put("alias", c.getString(1) ?: "")
+                        .put("hostName", c.getString(2) ?: "")
+                        .put("devName", c.getString(3) ?: "")
+                        .put("ip", c.getString(4) ?: "")
+                }
+            }
+        }
+
+        var attributedTx = 0L
+        var attributedRx = 0L
+        var unattributedTx = 0L
+        var unattributedRx = 0L
+        val devList = ArrayList<JSONObject>()
+
+        for ((mac, pair) in devMap) {
+            val tx = pair[0]
+            val rx = pair[1]
+            val total = tx + rx
+            val isUnattr = mac == UNATTRIBUTED_MAC
+            if (isUnattr) {
+                unattributedTx += tx
+                unattributedRx += rx
+            } else {
+                attributedTx += tx
+                attributedRx += rx
+            }
+            val meta = metaMap[mac]
+            val live = liveDevices[mac]
+            val alias = meta?.optString("alias").orEmpty().ifBlank { live?.optString("alias").orEmpty() }
+            val hostName = meta?.optString("hostName").orEmpty().ifBlank { live?.optString("hostName").orEmpty() }
+            val devName = meta?.optString("devName").orEmpty().ifBlank { live?.optString("devName").orEmpty() }
+            val ip = live?.optString("ip").orEmpty().ifBlank { meta?.optString("ip").orEmpty() }
+            devList.add(
+                JSONObject()
+                    .put("mac", mac)
+                    .put("alias", alias)
+                    .put("hostName", hostName)
+                    .put("devName", devName)
+                    .put("ip", ip)
+                    .put("txBytes", tx)
+                    .put("rxBytes", rx)
+                    .put("totalBytes", total)
+                    .put("source", devSource[mac] ?: "cpe_api")
+                    .put("isUnattributed", isUnattr)
+                    .put("online", live != null)
+                    .put("upBps", live?.optLong("upBps", 0L) ?: 0L)
+                    .put("downBps", live?.optLong("downBps", 0L) ?: 0L)
+            )
+        }
+
+        val sorted = devList.sortedWith(
+            compareBy<JSONObject> { it.optBoolean("isUnattributed", false) }
+                .thenByDescending { it.optLong("totalBytes", 0L) }
+        )
+        val devicesArr = JSONArray()
+        for (d in sorted) devicesArr.put(d)
+
+        val fmt = when {
+            spanSec > 86400L -> DATE_HM_FMT
+            bucketSec < 60L -> TIME_HMS_FMT
+            else -> TIME_HM_FMT
+        }
+        val seriesArr = JSONArray()
+        val firstBucket = (startSec / bucketSec) * bucketSec
+        val lastBucket = (endSec / bucketSec) * bucketSec
+        var cur = firstBucket
+        while (cur <= lastBucket) {
+            val sv = seriesMap[cur]
+            val tx = sv?.get(0) ?: 0L
+            val rx = sv?.get(1) ?: 0L
+            val lbl = Instant.ofEpochSecond(cur).atZone(zone).format(fmt)
+            seriesArr.put(
+                JSONObject()
+                    .put("tsSec", cur)
+                    .put("label", lbl)
+                    .put("txBytes", tx)
+                    .put("rxBytes", rx)
+            )
+            cur += bucketSec
+        }
+
+        val totals = JSONObject()
+            .put("attributedTx", attributedTx)
+            .put("attributedRx", attributedRx)
+            .put("attributedTotal", attributedTx + attributedRx)
+            .put("unattributedTx", unattributedTx)
+            .put("unattributedRx", unattributedRx)
+            .put("grandTotal", attributedTx + attributedRx + unattributedTx + unattributedRx)
+
+        return JSONObject()
+            .put("startMs", sMs)
+            .put("endMs", eMs)
+            .put("precision", precision)
+            .put("bucketSec", bucketSec)
+            .put("secondDataSinceMs", minSecAvailable?.times(1000L) ?: 0L)
+            .put("totals", totals)
+            .put("devices", devicesArr)
+            .put("series", seriesArr)
     }
 }
