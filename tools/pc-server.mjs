@@ -370,7 +370,7 @@ function addEvent(eventType, message) {
 }
 
 const PROXY_PORTS = new Set([7890, 7891, 8388, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 51820, 1194, 4500, 1080, 10808, 10809, 9443, 4433]);
-const PROXY_KEYWORDS = ['airport', 'proxy', 'v2ray', 'trojan', 'clash', 'ss-', 'vmess', 'vless', 'hysteria', 'tuic', 'vpn', 'relay', 'sub.'];
+const PROXY_KEYWORDS = ['airport', 'proxy', 'v2ray', 'trojan', 'clash', 'ss-', 'vmess', 'vless', 'hysteria', 'tuic', 'vpn', 'shadowsocks', 'wireguard', 'sing-box', 'subconverter'];
 const FLOW_DOMAIN_RULES = [
   [['mesu.apple.com', 'appldnld.apple.com', 'swcdn.apple.com', 'updates.cdn-apple.com', 'updates-http.cdn-apple.com', 'gdmf.apple.com'], 'Apple 系统更新 / OTA'],
   [['icloud-content.com', 'icloud.com', 'gateway.icloud.com'], 'Apple iCloud 同步/备份'],
@@ -388,10 +388,10 @@ const FLOW_DOMAIN_RULES = [
   [['quark.cn'], '夸克网盘/浏览器'],
   [['youku'], '优酷视频'],
   [['taobao', 'tmall', 'alicdn', 'alipay', 'alibaba'], '淘宝 / 阿里系'],
-  [['baidupcs', 'pan.baidu'], '百度网盘'],
+  [['baidupcs', 'pan.baidu.com'], '百度网盘'],
   [['baidu.com', 'bdstatic', 'bcebos'], '百度系'],
   [['iqiyi', 'qy.net', '71.am'], '爱奇艺'],
-  [['music.163', 'music.126', 'netease', '163.com'], '网易云 / 网易'],
+  [['music.163.com', 'music.126.net', 'netease', '163.com'], '网易云 / 网易'],
   [['jd.com', '360buyimg'], '京东'],
   [['pinduoduo', 'yangkeduo', 'pddpic'], '拼多多'],
   [['meituan', 'dpfile'], '美团'],
@@ -412,6 +412,11 @@ const FLOW_DOMAIN_RULES = [
   [['akamai'], 'Akamai CDN'],
 ];
 
+function matchesFlowRule(domain, needle) {
+  if (needle.includes('.')) return domain === needle || domain.endsWith(`.${needle}`);
+  return domain.includes(needle);
+}
+
 function classifyFlow(domain, dstIp, dstPort, proto) {
   const d = String(domain || '').trim().toLowerCase();
   const port = Number(dstPort) || 0;
@@ -421,7 +426,7 @@ function classifyFlow(domain, dstIp, dstPort, proto) {
   const isProxySuspect = hasProxyWord || isProxyPort || isUnknownNonStd;
   if (d) {
     for (const [needles, label] of FLOW_DOMAIN_RULES) {
-      if (needles.some((k) => d.includes(k))) return { appName: label, isProxySuspect: hasProxyWord || isProxyPort };
+      if (needles.some((k) => matchesFlowRule(d, k))) return { appName: label, isProxySuspect: isProxyPort };
     }
   }
   let appName = '';
@@ -1282,12 +1287,15 @@ const server = http.createServer(async (req, res) => {
       const devTotals = new Map();
       const appMap = new Map();
       const groupMap = new Map();
-      let grandTx = 0, grandRx = 0, proxyTx = 0, proxyRx = 0;
+      let grandTx = 0, grandRx = 0, proxyTx = 0, proxyRx = 0, maxLastSeen = 0;
 
       for (const [hk, bucket] of Object.entries(store.flows || {})) {
         const hTs = Number(hk);
-        if (!Number.isFinite(hTs) || hTs < startHour || hTs > endHour) continue;
+        const inRange = Number.isFinite(hTs) && hTs >= startHour && hTs <= endHour;
         for (const r of Object.values(bucket || {})) {
+          const rSeen = Number(r.lastSeen) || 0;
+          if (rSeen > maxLastSeen) maxLastSeen = rSeen;
+          if (!inRange) continue;
           const tot = (Number(r.txBytes) || 0) + (Number(r.rxBytes) || 0);
           if (tot <= 0) continue;
           devTotals.set(r.mac, (devTotals.get(r.mac) || 0) + tot);
@@ -1340,8 +1348,8 @@ const server = http.createServer(async (req, res) => {
 
       const liveFlows = (runtime.liveFlows || []).filter((f) => (now - f.ts <= 60000) && (!mac || f.mac === mac));
       return sendJson(res, 200, {
-        hasFlowData: runtime.lastFlowTs > 0 || Object.keys(store.flows || {}).length > 0,
-        lastFlowTs: runtime.lastFlowTs, groupBy, mac,
+        hasFlowData: runtime.lastFlowTs > 0 || maxLastSeen > 0 || Object.keys(store.flows || {}).length > 0,
+        lastFlowTs: runtime.lastFlowTs || maxLastSeen, groupBy, mac,
         totalTxBytes: grandTx, totalRxBytes: grandRx, totalBytes: grandTx + grandRx,
         proxyTxBytes: proxyTx, proxyRxBytes: proxyRx, proxyTotalBytes: proxyTx + proxyRx,
         devices, apps, items, liveFlows,

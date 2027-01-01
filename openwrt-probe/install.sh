@@ -25,7 +25,9 @@ config probe 'main'
     option lan_if '$LAN_IF'
 EOF
 
-# Enable kernel conntrack byte accounting in RAM (zero flash writes)
+# Enable kernel conntrack byte accounting in RAM (persist via sysctl.d once at install time)
+mkdir -p /etc/sysctl.d 2>/dev/null || true
+printf 'net.netfilter.nf_conntrack_acct=1\n' > /etc/sysctl.d/99-cpe-probe.conf 2>/dev/null || true
 if command -v sysctl >/dev/null 2>&1; then
     sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1 || true
 fi
@@ -41,7 +43,7 @@ if command -v uci >/dev/null 2>&1; then
         uci commit system 2>/dev/null || true
         /etc/init.d/log restart >/dev/null 2>&1 || true
     fi
-    /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 fi
 
 /etc/init.d/cpe-traffic-probe enable

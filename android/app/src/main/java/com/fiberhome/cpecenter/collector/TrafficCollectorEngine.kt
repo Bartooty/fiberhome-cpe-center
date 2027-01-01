@@ -53,7 +53,7 @@ class TrafficCollectorEngine(
 
     val liveDevices = ConcurrentHashMap<String, JSONObject>()
     private val speedHistory = CopyOnWriteArrayList<JSONObject>()
-    private val recentLiveFlows = CopyOnWriteArrayList<JSONObject>()
+    @Volatile private var recentLiveFlows: List<JSONObject> = emptyList()
 
     private class RawTick(val tsSec: Long, val tx: Double, val rx: Double)
 
@@ -608,8 +608,7 @@ class TrafficCollectorEngine(
                 db.addFlowDeltasBatch(now, flowDeltas)
                 lastFlowTs = now
                 val topLive = liveList.sortedByDescending { it.optLong("totalBytes", 0L) }.take(40)
-                recentLiveFlows.clear()
-                recentLiveFlows.addAll(topLive)
+                recentLiveFlows = topLive
             }
         }
 

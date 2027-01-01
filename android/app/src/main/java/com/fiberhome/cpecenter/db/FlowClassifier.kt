@@ -10,7 +10,8 @@ object FlowClassifier {
 
     private val PROXY_KEYWORDS = listOf(
         "airport", "proxy", "v2ray", "trojan", "clash", "ss-", "vmess",
-        "vless", "hysteria", "tuic", "vpn", "relay", "sub."
+        "vless", "hysteria", "tuic", "vpn", "shadowsocks", "wireguard",
+        "sing-box", "subconverter"
     )
 
     private val DOMAIN_RULES: List<Pair<List<String>, String>> = listOf(
@@ -33,10 +34,10 @@ object FlowClassifier {
         listOf("quark.cn") to "夸克网盘/浏览器",
         listOf("youku") to "优酷视频",
         listOf("taobao", "tmall", "alicdn", "alipay", "alibaba") to "淘宝 / 阿里系",
-        listOf("baidupcs", "pan.baidu") to "百度网盘",
+        listOf("baidupcs", "pan.baidu.com") to "百度网盘",
         listOf("baidu.com", "bdstatic", "bcebos") to "百度系",
         listOf("iqiyi", "qy.net", "71.am") to "爱奇艺",
-        listOf("music.163", "music.126", "netease", "163.com") to "网易云 / 网易",
+        listOf("music.163.com", "music.126.net", "netease", "163.com") to "网易云 / 网易",
         listOf("jd.com", "360buyimg") to "京东",
         listOf("pinduoduo", "yangkeduo", "pddpic") to "拼多多",
         listOf("meituan", "dpfile") to "美团",
@@ -59,6 +60,14 @@ object FlowClassifier {
         listOf("akamai") to "Akamai CDN"
     )
 
+    private fun matchesRule(domain: String, needle: String): Boolean {
+        return if (needle.contains('.')) {
+            domain == needle || domain.endsWith(".$needle")
+        } else {
+            domain.contains(needle)
+        }
+    }
+
     fun classify(domain: String, dstIp: String, dstPort: Int, proto: String): Result {
         val d = domain.trim().lowercase()
         val domainHasProxyWord = d.isNotEmpty() && PROXY_KEYWORDS.any { d.contains(it) }
@@ -68,8 +77,8 @@ object FlowClassifier {
 
         if (d.isNotEmpty()) {
             for ((needles, label) in DOMAIN_RULES) {
-                if (needles.any { d.contains(it) }) {
-                    return Result(label, domainHasProxyWord || isProxyPort)
+                if (needles.any { matchesRule(d, it) }) {
+                    return Result(label, isProxyPort)
                 }
             }
         }

@@ -37,6 +37,7 @@
     flowRange: 'today',
     flowGroupBy: 'app',
     flowQuery: '',
+    flowDrilled: false,
     flowSeq: 0,
     flowSearchTimer: null,
     diagTimer: null,
@@ -742,9 +743,12 @@
         const txPct = it.totalBytes > 0 ? (it.txBytes / it.totalBytes) * 100 : 0;
         const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理/隧道嫌疑</span>' : '';
         const clickable = state.flowGroupBy === 'app';
-        const epText = it.dstPort > 0
+        const epBase = it.dstPort > 0
           ? `${it.dstIp}:${it.dstPort}${it.proto ? ' / ' + it.proto.toUpperCase() : ''}`
           : (it.dstIp || '-');
+        const epText = (state.flowGroupBy === 'domain' && (it.endpointsCount || 0) > 1)
+          ? `${epBase} (+${it.endpointsCount - 1})`
+          : epBase;
         const subText = state.flowGroupBy === 'app'
           ? (it.domain ? `示例域名: ${it.domain}${it.domainsCount > 3 ? ' ...' : ''}` : `共 ${it.endpointsCount || 0} 个目标 IP`)
           : (it.domain || '未解析到域名（直连 IP / 加密 DNS）');
@@ -772,6 +776,7 @@
           tr.onclick = () => {
             state.flowGroupBy = 'domain';
             state.flowQuery = tr.dataset.drillApp;
+            state.flowDrilled = true;
             $('flowSearch').value = state.flowQuery;
             document.querySelectorAll('#flowGroupTabs .tab').forEach((t) => {
               t.classList.toggle('active', t.dataset.fgroup === 'domain');
@@ -1076,6 +1081,7 @@
       $('dmHourlyTableWrap').style.display = 'none';
       $('dmChart').style.display = 'none';
       $('dmFlowWrap').style.display = 'block';
+      $('dmFlowTbody').innerHTML = '<tr><td colspan="4" class="empty">加载中...</td></tr>';
       const reqMac = state.modalMac;
       const reqMode = state.modalChartMode;
       const res = await api(`/api/traffic/flows?mac=${encodeURIComponent(reqMac)}&range=today&groupBy=domain`);
@@ -1437,11 +1443,18 @@
       t.onclick = () => {
         document.querySelectorAll('#flowGroupTabs .tab').forEach((x) => x.classList.remove('active'));
         t.classList.add('active');
-        state.flowGroupBy = t.dataset.fgroup;
+        const nextGroup = t.dataset.fgroup;
+        if (nextGroup === 'app' && state.flowDrilled) {
+          state.flowQuery = '';
+          $('flowSearch').value = '';
+          state.flowDrilled = false;
+        }
+        state.flowGroupBy = nextGroup;
         loadTrafficFlows();
       };
     });
     $('flowSearch').oninput = () => {
+      state.flowDrilled = false;
       if (state.flowSearchTimer) clearTimeout(state.flowSearchTimer);
       state.flowSearchTimer = setTimeout(() => {
         state.flowQuery = $('flowSearch').value.trim();

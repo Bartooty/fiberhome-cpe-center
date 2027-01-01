@@ -134,6 +134,7 @@ update_dns_cache() {
                 return (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || s ~ /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/)
             }
             function root_of(d,    seen) {
+                split("", seen)
                 while (d in cname_parent && !(d in seen)) {
                     seen[d] = 1
                     d = cname_parent[d]
@@ -147,6 +148,7 @@ update_dns_cache() {
                         gsub(/[^a-z0-9._-]/, "", q)
                         last_q = q
                         pending_cname = ""
+                        pending_leaf = ""
                         break
                     }
                 }
@@ -168,7 +170,12 @@ update_dns_cache() {
                     if (kind == "reply" || kind == "cached") {
                         gsub(/[^a-z0-9._-]/, "", dom)
                         if (dom != "" && dom ~ /\./) {
-                            if (pending_cname == "") pending_cname = dom
+                            if (pending_leaf != "") {
+                                pending_cname = dom
+                                pending_leaf = ""
+                            } else if (pending_cname == "") {
+                                pending_cname = dom
+                            }
                             if (last_q != "" && pending_cname == "") pending_cname = last_q
                         }
                     }
@@ -176,6 +183,7 @@ update_dns_cache() {
                 }
                 if (tgt ~ /^</ || tgt == "nodata" || tgt == "nxdomain" || tgt == "nodata-ipv4" || tgt == "nodata-ipv6") {
                     pending_cname = ""
+                    pending_leaf = ""
                     next
                 }
                 gsub(/[^a-z0-9._-]/, "", dom)
@@ -184,9 +192,17 @@ update_dns_cache() {
                 if (is_ip(tgt)) {
                     if (kind == "cached") {
                         pending_cname = ""
+                        pending_leaf = ""
                         orig = root_of(dom)
                     } else {
-                        orig = (pending_cname != "" && dom != pending_cname) ? pending_cname : root_of(dom)
+                        if (pending_cname != "" && dom != pending_cname && (pending_leaf == "" || dom == pending_leaf)) {
+                            pending_leaf = dom
+                            orig = pending_cname
+                        } else {
+                            pending_cname = ""
+                            pending_leaf = ""
+                            orig = root_of(dom)
+                        }
                     }
                     if (orig != "" && orig ~ /\./) {
                         print tgt " " substr(orig, 1, 96)
@@ -195,6 +211,7 @@ update_dns_cache() {
                     if (!(dom in cname_parent)) cname_parent[tgt] = dom
                     else cname_parent[tgt] = root_of(dom)
                     pending_cname = root_of(dom)
+                    pending_leaf = ""
                 }
             }
         '
@@ -222,26 +239,54 @@ collect_flow_deltas_json() {
     if [ -s /tmp/.cpe_arp6 ]; then
         awk '{if($1!="" && $2!="") print $2" "$1}' /tmp/.cpe_arp6 >> /tmp/.cpe_ip2mac
     fi
+    first_run=0
+    [ ! -f "$CT_PREV_FILE" ] && first_run=1
     [ -f "$CT_PREV_FILE" ] || : > "$CT_PREV_FILE"
     [ -f "$DNS_CACHE_FILE" ] || : > "$DNS_CACHE_FILE"
 
-    awk -v prev_f="$CT_PREV_FILE" -v cur_f="$CT_CUR_FILE" -v ipm_f="$DNS_CACHE_FILE" -v clients_f="/tmp/.cpe_ip2mac" '
-        function is_private(ip) {
-            if (ip ~ /^192\.168\./ || ip ~ /^10\./ || ip ~ /^127\./ || ip ~ /^224\./ || ip ~ /^239\./ || ip ~ /^255\./) return 1
+    awk -v first_run="$first_run" -v prev_f="$CT_PREV_FILE" -v cur_f="$CT_CUR_FILE" -v ipm_f="$DNS_CACHE_FILE" -v clients_f="/tmp/.cpe_ip2mac" '
+        function pad4(s) {
+            return substr("0000" s, length(s) + 1, 4)
+        }
+        function norm_ip(ip,    lip, idx, lhs, rhs, n1, n2, z, i, out, a1, a2, p) {
+            lip = tolower(ip)
+            if (index(lip, ":") == 0) return lip
+            idx = index(lip, "::")
+            if (idx > 0) {
+                lhs = substr(lip, 1, idx - 1)
+                rhs = substr(lip, idx + 2)
+                n1 = (lhs == "") ? 0 : split(lhs, a1, ":")
+                n2 = (rhs == "") ? 0 : split(rhs, a2, ":")
+                z = 8 - n1 - n2
+                if (z < 0) return lip
+                out = ""
+                for (i = 1; i <= n1; i++) out = (out == "" ? "" : out ":") pad4(a1[i])
+                for (i = 1; i <= z; i++) out = (out == "" ? "" : out ":") "0000"
+                for (i = 1; i <= n2; i++) out = (out == "" ? "" : out ":") pad4(a2[i])
+                return out
+            }
+            n1 = split(lip, p, ":")
+            if (n1 != 8) return lip
+            out = ""
+            for (i = 1; i <= 8; i++) out = (out == "" ? "" : out ":") pad4(p[i])
+            return out
+        }
+        function is_private(ip,    lip) {
+            if (ip ~ /^192\.168\./ || ip ~ /^10\./ || ip ~ /^127\./ || ip ~ /^169\.254\./ || ip ~ /^224\./ || ip ~ /^239\./ || ip ~ /^255\./ || ip == "0.0.0.0") return 1
             if (ip ~ /^172\.(1[6-9]|2[0-9]|3[0-1])\./) return 1
             lip = tolower(ip)
-            if (lip ~ /^fe80:/ || lip ~ /^ff/ || lip ~ /^fc/ || lip ~ /^fd/ || lip == "::1") return 1
+            if (lip ~ /^fe80:/ || lip ~ /^ff/ || lip ~ /^fc/ || lip ~ /^fd/ || lip == "::1" || lip == "0000:0000:0000:0000:0000:0000:0000:0001" || lip == "0000:0000:0000:0000:0000:0000:0000:0000") return 1
             return 0
         }
         BEGIN {
             while ((getline line < clients_f) > 0) {
                 split(line, a, " ")
-                if (a[1] != "" && a[2] != "") ip2mac[tolower(a[1])] = a[2]
+                if (a[1] != "" && a[2] != "") ip2mac[norm_ip(a[1])] = a[2]
             }
             close(clients_f)
             while ((getline line < ipm_f) > 0) {
                 split(line, a, " ")
-                if (a[1] != "" && a[2] != "") ip2dom[tolower(a[1])] = a[2]
+                if (a[1] != "" && a[2] != "") ip2dom[norm_ip(a[1])] = a[2]
             }
             close(ipm_f)
             while ((getline line < prev_f) > 0) {
@@ -261,8 +306,8 @@ collect_flow_deltas_json() {
 
             src=""; dst=""; sport="0"; dport="0"; b_tx=0; b_rx=0; b_cnt=0; s_cnt=0; d_cnt=0; sp_cnt=0; dp_cnt=0
             for (i = 1; i <= NF; i++) {
-                if (substr($i, 1, 4) == "src=" && s_cnt == 0) { src = tolower(substr($i, 5)); s_cnt = 1 }
-                else if (substr($i, 1, 4) == "dst=" && d_cnt == 0) { dst = tolower(substr($i, 5)); d_cnt = 1 }
+                if (substr($i, 1, 4) == "src=" && s_cnt == 0) { src = norm_ip(substr($i, 5)); s_cnt = 1 }
+                else if (substr($i, 1, 4) == "dst=" && d_cnt == 0) { dst = norm_ip(substr($i, 5)); d_cnt = 1 }
                 else if (substr($i, 1, 6) == "sport=" && sp_cnt == 0) { sport = substr($i, 7); sp_cnt = 1 }
                 else if (substr($i, 1, 6) == "dport=" && dp_cnt == 0) { dport = substr($i, 7); dp_cnt = 1 }
                 else if (substr($i, 1, 6) == "bytes=") {
@@ -278,6 +323,7 @@ collect_flow_deltas_json() {
 
             key = proto "|" src "|" sport "|" dst "|" dport
             print key, b_tx, b_rx > cur_f
+            if (first_run == 1) next
 
             dtx = (key in prev_tx && b_tx >= prev_tx[key]) ? (b_tx - prev_tx[key]) : b_tx
             drx = (key in prev_rx && b_rx >= prev_rx[key]) ? (b_rx - prev_rx[key]) : b_rx
@@ -294,11 +340,13 @@ collect_flow_deltas_json() {
         }
         END {
             close(cur_f)
-            for (k in agg_tx) {
-                tot = agg_tx[k] + agg_rx[k]
-                dom = (agg_dst[k] in ip2dom) ? ip2dom[agg_dst[k]] : ""
-                gsub(/[^A-Za-z0-9._-]/, "", dom)
-                printf "%d\t%s\t%s\t%d\t%s\t%s\t%.0f\t%.0f\n", tot, agg_mac[k], agg_dst[k], agg_port[k], agg_proto[k], dom, agg_tx[k], agg_rx[k]
+            if (first_run != 1) {
+                for (k in agg_tx) {
+                    tot = agg_tx[k] + agg_rx[k]
+                    dom = (agg_dst[k] in ip2dom) ? ip2dom[agg_dst[k]] : ""
+                    gsub(/[^A-Za-z0-9._-]/, "", dom)
+                    printf "%.0f\t%s\t%s\t%d\t%s\t%s\t%.0f\t%.0f\n", tot, agg_mac[k], agg_dst[k], agg_port[k], agg_proto[k], dom, agg_tx[k], agg_rx[k]
+                }
             }
         }
     ' "$ct_file" 2>/dev/null | sort -rn | head -n 80 | awk -F'\t' '

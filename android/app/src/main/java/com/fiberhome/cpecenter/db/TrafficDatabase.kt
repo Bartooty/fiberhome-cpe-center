@@ -35,6 +35,22 @@ class TrafficDatabase(context: Context) :
         val rxBytes: Long
     )
 
+    private class FlowAcc(
+        var tx: Long = 0L,
+        var rx: Long = 0L,
+        var hits: Long = 0L,
+        var lastSeen: Long = 0L,
+        var isProxy: Boolean = false,
+        var appName: String = "",
+        var domain: String = "",
+        var dstIp: String = "",
+        var dstPort: Int = 0,
+        var proto: String = "",
+        var mac: String = "",
+        val domains: HashSet<String> = HashSet(),
+        val endpoints: HashSet<String> = HashSet()
+    )
+
     companion object {
         const val UNATTRIBUTED_MAC = "__UNATTRIBUTED__"
         private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
@@ -924,22 +940,6 @@ class TrafficDatabase(context: Context) :
         }
         val args = if (normMac != null) arrayOf(startHour.toString(), endHour.toString(), normMac)
         else arrayOf(startHour.toString(), endHour.toString())
-
-        data class FlowAcc(
-            var tx: Long = 0L,
-            var rx: Long = 0L,
-            var hits: Long = 0L,
-            var lastSeen: Long = 0L,
-            var isProxy: Boolean = false,
-            var appName: String = "",
-            var domain: String = "",
-            var dstIp: String = "",
-            var dstPort: Int = 0,
-            var proto: String = "",
-            var mac: String = "",
-            val domains: HashSet<String> = HashSet(),
-            val endpoints: HashSet<String> = HashSet()
-        )
 
         val appMap = HashMap<String, FlowAcc>()
         val groupMap = HashMap<String, FlowAcc>()
