@@ -34,6 +34,9 @@ fi
 [ -w /proc/sys/net/netfilter/nf_conntrack_acct ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null || true
 
 # Enable RAM-only dnsmasq query logging & larger ring buffer so DNS replies map IPs -> domains
+if [ -f /etc/dnsmasq.conf ]; then
+    sed -i 's/^[[:space:]]*log-facility=\/dev\/null/#&/' /etc/dnsmasq.conf 2>/dev/null || true
+fi
 if command -v uci >/dev/null 2>&1; then
     uci set dhcp.@dnsmasq[0].logqueries='1' 2>/dev/null || true
     uci commit dhcp 2>/dev/null || true
@@ -42,6 +45,7 @@ if command -v uci >/dev/null 2>&1; then
         uci set system.@system[0].log_size='128' 2>/dev/null || true
         uci commit system 2>/dev/null || true
         /etc/init.d/log restart >/dev/null 2>&1 || true
+        sleep 1
     fi
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 fi
