@@ -181,6 +181,7 @@ function loadStore() {
     hourly: {}, // hourly[day][mac][hour] = { txBytes, rxBytes }
     seconds: [], // [{ tsSec, mac, txBytes, rxBytes, source }]
     flows: {}, // flows[hourTs][key] = { mac, domain, dstIp, dstPort, proto, appName, isProxy, txBytes, rxBytes, hits, lastSeen }
+    ipCache: {}, // ipCache[ip] = { ip, country, countryCode, region, city, isp, org, asn, reverse, updatedAt }
     events: [],
     signalHistory: [],
   };
@@ -372,15 +373,15 @@ function addEvent(eventType, message) {
 const PROXY_PORTS = new Set([7890, 7891, 8388, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 51820, 1194, 4500, 1080, 10808, 10809, 9443, 4433]);
 const PROXY_KEYWORDS = ['airport', 'proxy', 'v2ray', 'trojan', 'clash', 'ss-', 'vmess', 'vless', 'hysteria', 'tuic', 'vpn', 'shadowsocks', 'wireguard', 'sing-box', 'subconverter'];
 const FLOW_DOMAIN_RULES = [
-  [['mesu.apple.com', 'appldnld.apple.com', 'swcdn.apple.com', 'updates.cdn-apple.com', 'updates-http.cdn-apple.com', 'gdmf.apple.com'], 'Apple 系统更新 / OTA'],
-  [['icloud-content.com', 'icloud.com', 'gateway.icloud.com'], 'Apple iCloud 同步/备份'],
+  [['mesu.apple.com', 'appldnld.apple.com', 'swcdn.apple.com', 'updates.cdn-apple.com', 'updates-http.cdn-apple.com', 'gdmf.apple.com', 'mesu-cdn.origin-apple.com.akadns.net'], 'Apple 系统更新 / OTA'],
+  [['icloud-content.com', 'icloud.com', 'gateway.icloud.com', 'icloud-content.com.', 'icloud.com.'], 'Apple iCloud 同步/备份'],
   [['mzstatic.com', 'itunes.apple.com', 'apps.apple.com', 'iosapps.itunes.apple.com'], 'Apple App Store'],
-  [['cdn-apple.com', 'aaplimg.com', 'apple.com'], 'Apple 系统服务'],
+  [['cdn-apple.com', 'aaplimg.com', 'apple.com', 'apple-dns.cn', 'apple-dns.net', 'apple-relay', '.apple.com.', '-apple.com.'], 'Apple 系统服务'],
   [['weixin', 'wechat', 'wx.qq.com', 'qpic.cn', 'qlogo.cn'], '微信'],
   [['v.qq.com', 'video.qq.com'], '腾讯视频'],
   [['qq.com', 'gtimg.com', 'gtimg.cn', 'myqcloud.com', 'tencent.com'], 'QQ / 腾讯系'],
   [['douyinvod', 'douyin', 'iesdouyin', 'bytedance', 'byteimg', 'bytetos', 'zjcdn', 'snssdk', 'toutiao', 'amemv', 'pstatp'], '抖音 / 字节跳动'],
-  [['bilivideo', 'bilibili', 'hdslb', 'biliapi', 'acgvideo'], '哔哩哔哩'],
+  [['bilivideo', 'bilibili', 'hdslb', 'biliapi', 'acgvideo', 'bilicdn', 'biliimg'], '哔哩哔哩'],
   [['xiaohongshu', 'xhscdn'], '小红书'],
   [['kuaishou', 'kwimgs', 'gifshow', 'yximgs'], '快手'],
   [['weibo', 'sinaimg', 'sinajs'], '微博'],
@@ -389,7 +390,7 @@ const FLOW_DOMAIN_RULES = [
   [['youku'], '优酷视频'],
   [['taobao', 'tmall', 'alicdn', 'alipay', 'alibaba'], '淘宝 / 阿里系'],
   [['baidupcs', 'pan.baidu.com'], '百度网盘'],
-  [['baidu.com', 'bdstatic', 'bcebos'], '百度系'],
+  [['baidu.com', 'bdstatic', 'bcebos', 'shifen.com'], '百度系'],
   [['iqiyi', 'qy.net', '71.am'], '爱奇艺'],
   [['music.163.com', 'music.126.net', 'netease', '163.com'], '网易云 / 网易'],
   [['jd.com', '360buyimg'], '京东'],
@@ -397,47 +398,268 @@ const FLOW_DOMAIN_RULES = [
   [['meituan', 'dpfile'], '美团'],
   [['zhihu', 'zhimg'], '知乎'],
   [['xunlei', 'sandai', 'onethingpcs', 'xycdn', 'pcdn'], '迅雷 / PCDN'],
+  [['landrop.app'], 'LANDrop 局域网传输'],
+  [['alidns.com', 'doh.pub', 'dns.google', 'cloudflare-dns.com', 'dns.quad9.net'], '加密 DNS (DoH/DoT)'],
   [['googlevideo', 'youtube', 'ytimg'], 'YouTube'],
   [['googleapis', 'google.com', 'gstatic', 'gvt1.com', 'gvt2.com'], 'Google 服务'],
   [['githubusercontent', 'github.com', 'githubassets'], 'GitHub'],
-  [['steamcontent', 'steampowered', 'steamstatic', 'steamcommunity'], 'Steam'],
+  [['steamcontent', 'steampowered', 'steamstatic', 'steamcommunity', 'steamserver.net'], 'Steam'],
   [['nflxvideo', 'netflix'], 'Netflix'],
   [['telegram', 't.me'], 'Telegram'],
   [['twimg', 'twitter', 'x.com'], 'X / Twitter'],
   [['cdninstagram', 'instagram', 'fbcdn', 'facebook'], 'Meta / Instagram'],
   [['tiktokcdn', 'tiktok'], 'TikTok'],
   [['onedrive', 'windowsupdate', 'microsoft', 'office.com', 'live.com', 'msedge', 'azure'], 'Microsoft / OneDrive'],
+  [['ks-cdn.com', 'ksyuncdn.com', 'ksyungslb.com'], '金山云 CDN'],
+  [['wscdns.com', 'wscloudcdn.com', 'ourdvs.com', 'lxdns.com'], '网宿 CDN'],
+  [['fastly.net', 'fastly-edge.com'], 'Fastly CDN'],
   [['cloudflare'], 'Cloudflare'],
   [['amazonaws'], 'AWS'],
   [['akamai'], 'Akamai CDN'],
 ];
 
+function ipv4ToUint32(ip) {
+  const parts = String(ip || '').trim().split('.');
+  if (parts.length !== 4) return null;
+  let val = 0;
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    val = ((val << 8) | n) >>> 0;
+  }
+  return val;
+}
+
+function makeCidr(spec, label) {
+  const [ipStr, bitsStr] = spec.split('/');
+  const bits = Number(bitsStr);
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return { network: ((ipv4ToUint32(ipStr) || 0) & mask) >>> 0, mask, label };
+}
+
+const FLOW_CIDR_RULES = [
+  makeCidr('17.0.0.0/8', 'Apple 服务 (IP 直连)'),
+  makeCidr('223.5.5.5/32', '阿里加密 DNS (DoH/DoT)'),
+  makeCidr('223.6.6.6/32', '阿里加密 DNS (DoH/DoT)'),
+  makeCidr('119.29.29.29/32', '腾讯加密 DNS (DoH/DoT)'),
+  makeCidr('1.12.12.12/32', '腾讯加密 DNS (DoH/DoT)'),
+  makeCidr('120.53.53.53/32', '腾讯加密 DNS (DoH/DoT)'),
+  makeCidr('114.114.114.114/32', '114 DNS'),
+  makeCidr('114.114.115.115/32', '114 DNS'),
+  makeCidr('1.1.1.1/32', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('1.0.0.1/32', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('104.16.0.0/12', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('172.64.0.0/13', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('162.158.0.0/15', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('188.114.96.0/20', 'Cloudflare (CDN/代理常用)'),
+  makeCidr('8.8.8.8/32', 'Google 服务 (IP 直连)'),
+  makeCidr('8.8.4.4/32', 'Google 服务 (IP 直连)'),
+  makeCidr('142.250.0.0/15', 'Google 服务 (IP 直连)'),
+  makeCidr('172.217.0.0/16', 'Google 服务 (IP 直连)'),
+  makeCidr('216.58.192.0/19', 'Google 服务 (IP 直连)'),
+  makeCidr('149.154.160.0/20', 'Telegram (IP 直连)'),
+  makeCidr('91.108.4.0/22', 'Telegram (IP 直连)'),
+  makeCidr('91.108.8.0/22', 'Telegram (IP 直连)'),
+  makeCidr('91.108.12.0/22', 'Telegram (IP 直连)'),
+  makeCidr('91.108.16.0/22', 'Telegram (IP 直连)'),
+  makeCidr('91.108.56.0/22', 'Telegram (IP 直连)'),
+  makeCidr('140.82.112.0/20', 'GitHub (IP 直连)'),
+  makeCidr('103.28.54.0/24', 'Steam (IP 直连)'),
+  makeCidr('155.133.224.0/19', 'Steam (IP 直连)'),
+  makeCidr('162.254.192.0/21', 'Steam (IP 直连)'),
+];
+
+const FLOW_ORG_RULES = [
+  [['apple'], 'Apple 服务 (IP 归属)'],
+  [['tencent', '腾讯'], '腾讯系 (IP 归属)'],
+  [['alibaba', 'aliyun', '阿里'], '阿里系 (IP 归属)'],
+  [['bytedance', 'douyin', '字节'], '抖音 / 字节跳动 (IP 归属)'],
+  [['bilibili', '哔哩哔哩'], '哔哩哔哩 (IP 归属)'],
+  [['baidu', '百度'], '百度系 (IP 归属)'],
+  [['kingsoft', 'ksyun', '金山'], '金山云 CDN (IP 归属)'],
+  [['wangsu', 'chinanetcenter', '网宿'], '网宿 CDN (IP 归属)'],
+  [['cloudflare'], 'Cloudflare (IP 归属)'],
+  [['google'], 'Google 服务 (IP 归属)'],
+  [['amazon', 'amazon web services'], 'AWS (IP 归属)'],
+  [['microsoft', 'azure'], 'Microsoft (IP 归属)'],
+  [['fastly'], 'Fastly CDN (IP 归属)'],
+  [['akamai'], 'Akamai CDN (IP 归属)'],
+  [['valve', 'steam'], 'Steam (IP 归属)'],
+  [['telegram'], 'Telegram (IP 归属)'],
+  [['huawei', '华为'], '华为云 (IP 归属)'],
+  [['netease', '网易'], '网易系 (IP 归属)'],
+  [['jd.com', 'jingdong', '京东'], '京东 (IP 归属)'],
+];
+
+const VPS_KEYWORDS = ['vultr', 'choopa', 'digitalocean', 'linode', 'hetzner', 'ovh', 'dmit', 'it7', 'bandwagon', 'leaseweb', 'contabo', 'racknerd', 'misaka', 'xtom', 'clawcloud', 'oracle', 'zenlayer', 'gcore', 'm247', 'datacamp', 'cdn77'];
+
+function isPublicFlowIp(ip) {
+  const s = String(ip || '').trim().toLowerCase();
+  if (!s) return false;
+  if (s.includes(':')) {
+    return !(s.startsWith('fe80:') || s.startsWith('fc') || s.startsWith('fd') || s.startsWith('ff') || s === '::1' || s === '0000:0000:0000:0000:0000:0000:0000:0001' || s === '0000:0000:0000:0000:0000:0000:0000:0000');
+  }
+  const parts = s.split('.');
+  if (parts.length !== 4) return false;
+  const a = Number(parts[0]), b = Number(parts[1]);
+  if (!Number.isInteger(a) || !Number.isInteger(b)) return false;
+  if (a === 10 || a === 127 || a === 0 || a >= 224) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  return true;
+}
+
+function classifyByCidr(ip) {
+  const v = ipv4ToUint32(ip);
+  if (v === null) return null;
+  for (const r of FLOW_CIDR_RULES) {
+    if (((v & r.mask) >>> 0) === r.network) return r.label;
+  }
+  return null;
+}
+
+function formatIpMetaSummary(m) {
+  if (!m) return '';
+  const loc = Array.from(new Set([m.country, m.region, m.city].map((s) => String(s || '').trim()).filter(Boolean))).join(' ');
+  const asnShort = String(m.asn || '').trim().split(/\s+/)[0];
+  const asn = /^AS\d+$/i.test(asnShort) ? asnShort : '';
+  const prov = String(m.org || m.isp || '').trim();
+  const provWithAsn = prov && asn ? `${prov} (${asn})` : (prov || asn);
+  return [loc, provWithAsn].filter(Boolean).join(' · ');
+}
+
 function matchesFlowRule(domain, needle) {
+  if (needle.startsWith('.') || needle.startsWith('-') || needle.endsWith('.')) return domain.includes(needle);
   if (needle.includes('.')) return domain === needle || domain.endsWith(`.${needle}`);
   return domain.includes(needle);
 }
 
-function classifyFlow(domain, dstIp, dstPort, proto) {
+function classifyByIpMeta(meta) {
+  if (!meta) return null;
+  const rev = String(meta.reverse || '').trim().toLowerCase();
+  if (rev) {
+    for (const [needles, label] of FLOW_DOMAIN_RULES) {
+      if (needles.some((k) => matchesFlowRule(rev, k))) return { label, isVps: false };
+    }
+  }
+  const hay = `${meta.org || ''} ${meta.isp || ''} ${meta.asn || ''}`.toLowerCase();
+  if (hay.trim()) {
+    for (const [needles, label] of FLOW_ORG_RULES) {
+      if (needles.some((k) => hay.includes(k))) return { label, isVps: false };
+    }
+    if (VPS_KEYWORDS.some((k) => hay.includes(k))) {
+      return { label: `海外 VPS/节点 (${meta.country || meta.countryCode || '未知地区'})`, isVps: true };
+    }
+  }
+  return null;
+}
+
+function classifyFlow(domain, dstIp, dstPort, proto, ipMeta = null) {
   const d = String(domain || '').trim().toLowerCase();
   const port = Number(dstPort) || 0;
   const hasProxyWord = d.length > 0 && PROXY_KEYWORDS.some((k) => d.includes(k));
   const isProxyPort = PROXY_PORTS.has(port);
-  const isUnknownNonStd = d.length === 0 && port !== 80 && port !== 443 && port !== 53 && port !== 123;
-  const isProxySuspect = hasProxyWord || isProxyPort || isUnknownNonStd;
+  const isStdPort = port === 80 || port === 443 || port === 53 || port === 123;
   if (d) {
     for (const [needles, label] of FLOW_DOMAIN_RULES) {
-      if (needles.some((k) => matchesFlowRule(d, k))) return { appName: label, isProxySuspect: isProxyPort };
+      if (needles.some((k) => matchesFlowRule(d, k))) return { appName: label, isProxySuspect: isProxyPort, kind: isProxyPort ? 'proxy' : 'normal' };
+    }
+    if (hasProxyWord || isProxyPort) return { appName: '代理/VPN 隧道', isProxySuspect: true, kind: 'proxy' };
+    const parts = d.split('.').filter(Boolean);
+    return { appName: parts.length >= 2 ? parts.slice(-2).join('.') : d, isProxySuspect: false, kind: 'normal' };
+  }
+  const cidrLabel = classifyByCidr(dstIp);
+  if (cidrLabel) return { appName: cidrLabel, isProxySuspect: isProxyPort, kind: isProxyPort ? 'proxy' : 'normal' };
+  if (ipMeta) {
+    const mm = classifyByIpMeta(ipMeta);
+    if (mm) {
+      if (mm.isVps || isProxyPort) return { appName: mm.label, isProxySuspect: true, kind: 'proxy' };
+      return { appName: mm.label, isProxySuspect: false, kind: isStdPort ? 'normal' : 'high_port' };
     }
   }
-  let appName = '';
-  if (isProxySuspect) appName = '代理/VPN 或直连隧道';
-  else if (d) {
-    const parts = d.split('.').filter(Boolean);
-    appName = parts.length >= 2 ? parts.slice(-2).join('.') : d;
-  } else if (port === 443) appName = '未解析 HTTPS/QUIC IP';
-  else if (port === 80) appName = '未解析 HTTP IP';
-  else appName = `直连 IP (:${port})`;
-  return { appName, isProxySuspect };
+  if (isProxyPort) return { appName: '代理/VPN 隧道', isProxySuspect: true, kind: 'proxy' };
+  if (!isStdPort) {
+    if (ipMeta && ipMeta.countryCode && ipMeta.countryCode !== 'CN') {
+      return { appName: '海外高端口直连 (疑似代理)', isProxySuspect: true, kind: 'proxy' };
+    }
+    return { appName: '高端口直连 (代理/P2P/PCDN)', isProxySuspect: true, kind: 'high_port' };
+  }
+  const appName = port === 443 ? '未解析 HTTPS/QUIC IP' : port === 80 ? '未解析 HTTP IP' : `直连 IP (:${port})`;
+  return { appName, isProxySuspect: false, kind: 'normal' };
+}
+
+const ipInFlight = new Set();
+let lastIpBatchMs = 0;
+
+async function resolveIpBatchNow(ips, limit = 40, manual = false) {
+  if (!store.ipCache || typeof store.ipCache !== 'object') store.ipCache = {};
+  const now = Date.now();
+  const cutoff = now - 7 * 86400000;
+  const candidates = Array.from(new Set(ips.map((s) => String(s || '').trim().toLowerCase())))
+    .filter((ip) => isPublicFlowIp(ip) && !classifyByCidr(ip) && (!store.ipCache[ip] || (store.ipCache[ip].updatedAt || 0) < cutoff))
+    .slice(0, limit);
+  if (!candidates.length) return 0;
+  const clean = candidates.filter((ip) => !ipInFlight.has(ip));
+  if (!clean.length) {
+    if (!manual) return 0;
+    let tries = 0;
+    while (tries < 4 && candidates.some((ip) => ipInFlight.has(ip))) {
+      await new Promise((r) => setTimeout(r, 800));
+      tries++;
+    }
+    return candidates.filter((ip) => {
+      const m = store.ipCache[ip];
+      return m && (m.country || m.org || m.isp || m.reverse);
+    }).length;
+  }
+  const earlyWait = 4500 - (Date.now() - lastIpBatchMs);
+  if (!manual && lastIpBatchMs > 0 && earlyWait > 0) return 0;
+  for (const ip of clean) ipInFlight.add(ip);
+  try {
+    const waitMs = 4500 - (Date.now() - lastIpBatchMs);
+    if (lastIpBatchMs > 0 && waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    lastIpBatchMs = Date.now();
+    const r = await fetch('http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,regionName,city,isp,org,as,reverse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(clean.map((query) => ({ query }))),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!r.ok) return 0;
+    const arr = await r.json();
+    let added = 0;
+    let dirty = false;
+    const ts = Date.now();
+    for (let i = 0; i < (Array.isArray(arr) ? arr.length : 0); i++) {
+      const o = arr[i];
+      // Index-map back to exact requested IP so uncompressed IPv6 matches stored dstIp
+      const reqIp = clean[i] || String(o?.query || '').trim().toLowerCase();
+      if (!reqIp) continue;
+      if (o?.status !== 'success') {
+        store.ipCache[reqIp] = { ip: reqIp, updatedAt: ts };
+        dirty = true;
+        continue;
+      }
+      store.ipCache[reqIp] = {
+        ip: reqIp, country: o.country || '', countryCode: o.countryCode || '',
+        region: o.regionName || '', city: o.city || '', isp: o.isp || '',
+        org: o.org || '', asn: o.as || '', reverse: o.reverse || '', updatedAt: ts,
+      };
+      added++;
+      dirty = true;
+    }
+    if (dirty) scheduleSave();
+    return added;
+  } catch {
+    return 0;
+  } finally {
+    for (const ip of clean) ipInFlight.delete(ip);
+  }
 }
 
 function addDaily(day, mac, tx, rx, source) {
@@ -785,6 +1007,12 @@ async function pollOnce() {
       const flowCutoff = Date.now() - 7 * 86400000;
       for (const hk of Object.keys(store.flows)) {
         if (Number(hk) < flowCutoff) delete store.flows[hk];
+      }
+    }
+    if (store.ipCache && typeof store.ipCache === 'object') {
+      const whoisCutoff = Date.now() - 30 * 86400000;
+      for (const ipk of Object.keys(store.ipCache)) {
+        if ((Number(store.ipCache[ipk]?.updatedAt) || 0) < whoisCutoff) delete store.ipCache[ipk];
       }
     }
   }
@@ -1263,6 +1491,32 @@ const server = http.createServer(async (req, res) => {
         devices, series,
       });
     }
+    if (p === '/api/traffic/flows/enrich' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const mac = String(b.mac || '').trim().toUpperCase();
+      const range = String(b.range || 'today');
+      const now = Date.now();
+      const d0 = new Date();
+      const sMs = range === '1h' ? now - 3600000 : range === '24h' ? now - 86400000 : range === '7d' ? now - 7 * 86400000 : new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), 0, 0, 0).getTime();
+      const startHour = Math.floor(sMs / 3600000) * 3600000;
+      const totByIp = new Map();
+      for (const [hk, bucket] of Object.entries(store.flows || {})) {
+        const hTs = Number(hk);
+        if (!Number.isFinite(hTs) || hTs < startHour) continue;
+        for (const r of Object.values(bucket || {})) {
+          if (mac && r.mac !== mac) continue;
+          if (r.domain) continue;
+          const ip = String(r.dstIp || '').trim().toLowerCase();
+          if (!isPublicFlowIp(ip) || classifyByCidr(ip)) continue;
+          totByIp.set(ip, (totByIp.get(ip) || 0) + (Number(r.txBytes) || 0) + (Number(r.rxBytes) || 0));
+        }
+      }
+      const ranked = Array.from(totByIp.entries()).sort((a, b2) => b2[1] - a[1]).map(([ip]) => ip);
+      const resolved = await resolveIpBatchNow(ranked, 80, true);
+      const cutoff = Date.now() - 7 * 86400000;
+      const remaining = ranked.filter((ip) => !store.ipCache?.[ip] || (store.ipCache[ip].updatedAt || 0) < cutoff).length;
+      return sendJson(res, 200, { ok: true, resolved, remaining });
+    }
     if (p === '/api/traffic/flows') {
       const mac = (u.searchParams.get('mac') || '').trim().toUpperCase();
       const range = u.searchParams.get('range') || 'today';
@@ -1283,11 +1537,13 @@ const server = http.createServer(async (req, res) => {
       }
       const startHour = Math.floor(Math.min(sMs, eMs) / 3600000) * 3600000;
       const endHour = Math.floor(Math.max(sMs, eMs) / 3600000) * 3600000;
+      const ipCache = store.ipCache && typeof store.ipCache === 'object' ? store.ipCache : {};
 
       const devTotals = new Map();
-      const appMap = new Map();
-      const groupMap = new Map();
-      let grandTx = 0, grandRx = 0, proxyTx = 0, proxyRx = 0, maxLastSeen = 0;
+      const rawRows = [];
+      const highPortGenericIps = new Set();
+      const unresolvedIps = new Set();
+      let maxLastSeen = 0;
 
       for (const [hk, bucket] of Object.entries(store.flows || {})) {
         const hTs = Number(hk);
@@ -1296,37 +1552,63 @@ const server = http.createServer(async (req, res) => {
           const rSeen = Number(r.lastSeen) || 0;
           if (rSeen > maxLastSeen) maxLastSeen = rSeen;
           if (!inRange) continue;
-          const tot = (Number(r.txBytes) || 0) + (Number(r.rxBytes) || 0);
+          const tx = Number(r.txBytes) || 0;
+          const rx = Number(r.rxBytes) || 0;
+          const tot = tx + rx;
           if (tot <= 0) continue;
           devTotals.set(r.mac, (devTotals.get(r.mac) || 0) + tot);
           if (mac && r.mac !== mac) continue;
-          if (q && !`${r.appName} ${r.domain} ${r.dstIp} ${r.dstPort} ${r.proto}`.toLowerCase().includes(q)) continue;
-          const tx = Number(r.txBytes) || 0;
-          const rx = Number(r.rxBytes) || 0;
-          grandTx += tx; grandRx += rx;
-          if (r.isProxy) { proxyTx += tx; proxyRx += rx; }
-          const appKey = r.appName || '未知流量';
-          const a = appMap.get(appKey) || { appName: appKey, tx: 0, rx: 0, isProxy: false, domains: new Set(), endpoints: new Set() };
-          a.tx += tx; a.rx += rx; if (r.isProxy) a.isProxy = true;
-          if (r.domain) a.domains.add(r.domain);
-          a.endpoints.add(`${r.dstIp}:${r.dstPort}`);
-          appMap.set(appKey, a);
-
-          const gKey = groupBy === 'app' ? appKey
-            : groupBy === 'endpoint' ? `${r.mac}|${r.dstIp}|${r.dstPort}|${r.proto}`
-            : r.domain ? `D|${r.domain}|${appKey}` : `I|${r.dstIp}|${r.dstPort}|${r.proto}|${appKey}`;
-          const g = groupMap.get(gKey) || { appName: appKey, domain: r.domain || '', dstIp: r.dstIp, dstPort: r.dstPort, proto: r.proto, mac: r.mac, tx: 0, rx: 0, hits: 0, lastSeen: 0, isProxy: false, domains: new Set(), endpoints: new Set() };
-          g.tx += tx; g.rx += rx; g.hits += Number(r.hits) || 1;
-          if ((Number(r.lastSeen) || 0) > g.lastSeen) g.lastSeen = Number(r.lastSeen) || 0;
-          if (r.isProxy) g.isProxy = true;
-          if (groupBy === 'endpoint' && !g.domain && r.domain) {
-            g.domain = r.domain;
-            g.appName = appKey;
-          }
-          if (r.domain) g.domains.add(r.domain);
-          g.endpoints.add(`${r.dstIp}:${r.dstPort}`);
-          groupMap.set(gKey, g);
+          const dstIp = String(r.dstIp || '').trim().toLowerCase();
+          const dom = String(r.domain || '').trim().toLowerCase();
+          const meta = ipCache[dstIp] || null;
+          const metaCutoff = now - 7 * 86400000;
+          if (!dom && (!meta || (meta.updatedAt || 0) < metaCutoff) && isPublicFlowIp(dstIp) && !classifyByCidr(dstIp)) unresolvedIps.add(dstIp);
+          const cls = classifyFlow(dom, dstIp, r.dstPort, r.proto, meta);
+          if (cls.kind === 'high_port' && cls.appName === '高端口直连 (代理/P2P/PCDN)') highPortGenericIps.add(dstIp);
+          rawRows.push({ r, dstIp, dom, tx, rx, meta, cls });
         }
+      }
+      if (unresolvedIps.size > 0) {
+        void resolveIpBatchNow(Array.from(unresolvedIps), 20);
+      }
+      const isP2pSwarm = highPortGenericIps.size >= 12;
+
+      const appMap = new Map();
+      const groupMap = new Map();
+      let grandTx = 0, grandRx = 0, proxyTx = 0, proxyRx = 0, p2pTx = 0, p2pRx = 0;
+
+      for (const { r, dstIp, dom, tx, rx, meta, cls } of rawRows) {
+        const isSwarm = isP2pSwarm && cls.kind === 'high_port' && cls.appName === '高端口直连 (代理/P2P/PCDN)';
+        const appKey = isSwarm ? '多IP高端口 (疑似 P2P / PCDN)' : cls.appName;
+        const isProxy = isSwarm ? false : cls.isProxySuspect;
+        const isP2p = isSwarm;
+        const ipInfo = formatIpMetaSummary(meta);
+        if (q && !`${appKey} ${dom} ${dstIp} ${r.dstPort} ${r.proto} ${ipInfo}`.toLowerCase().includes(q)) continue;
+        grandTx += tx; grandRx += rx;
+        if (isProxy) { proxyTx += tx; proxyRx += rx; }
+        if (isP2p) { p2pTx += tx; p2pRx += rx; }
+        const a = appMap.get(appKey) || { appName: appKey, tx: 0, rx: 0, isProxy: false, isP2p: false, domains: new Set(), endpoints: new Set() };
+        a.tx += tx; a.rx += rx; if (isProxy) a.isProxy = true; if (isP2p) a.isP2p = true;
+        if (dom) a.domains.add(dom);
+        a.endpoints.add(`${dstIp}:${r.dstPort}`);
+        appMap.set(appKey, a);
+
+        const gKey = groupBy === 'app' ? appKey
+          : groupBy === 'endpoint' ? `${r.mac}|${dstIp}|${r.dstPort}|${r.proto}`
+          : dom ? `D|${dom}|${appKey}` : `I|${dstIp}|${r.dstPort}|${r.proto}|${appKey}`;
+        const g = groupMap.get(gKey) || { appName: appKey, domain: dom, dstIp, dstPort: r.dstPort, proto: r.proto, mac: r.mac, ipInfo, tx: 0, rx: 0, hits: 0, lastSeen: 0, isProxy: false, isP2p: false, domains: new Set(), endpoints: new Set() };
+        g.tx += tx; g.rx += rx; g.hits += Number(r.hits) || 1;
+        if ((Number(r.lastSeen) || 0) > g.lastSeen) g.lastSeen = Number(r.lastSeen) || 0;
+        if (isProxy) g.isProxy = true;
+        if (isP2p) g.isP2p = true;
+        if (!g.ipInfo && ipInfo) g.ipInfo = ipInfo;
+        if (groupBy === 'endpoint' && !g.domain && dom) {
+          g.domain = dom;
+          g.appName = appKey;
+        }
+        if (dom) g.domains.add(dom);
+        g.endpoints.add(`${dstIp}:${r.dstPort}`);
+        groupMap.set(gKey, g);
       }
 
       const devices = Array.from(devTotals.entries()).map(([m, totalBytes]) => {
@@ -1336,7 +1618,7 @@ const server = http.createServer(async (req, res) => {
 
       const apps = Array.from(appMap.values()).sort((a, b) => (b.tx + b.rx) - (a.tx + a.rx)).slice(0, 20).map((a) => ({
         appName: a.appName, txBytes: a.tx, rxBytes: a.rx, totalBytes: a.tx + a.rx,
-        isProxySuspect: a.isProxy, domainsCount: a.domains.size, endpointsCount: a.endpoints.size, topDomains: Array.from(a.domains).slice(0, 4),
+        isProxySuspect: a.isProxy, isP2pSuspect: a.isP2p, domainsCount: a.domains.size, endpointsCount: a.endpoints.size, topDomains: Array.from(a.domains).slice(0, 4),
       }));
 
       const items = Array.from(groupMap.values()).sort((a, b) => (b.tx + b.rx) - (a.tx + a.rx)).slice(0, 120).map((g) => ({
@@ -1346,7 +1628,8 @@ const server = http.createServer(async (req, res) => {
         dstPort: (groupBy === 'app' && g.endpoints.size > 1) ? 0 : g.dstPort,
         proto: groupBy === 'app' ? '' : g.proto,
         mac: groupBy === 'endpoint' ? g.mac : '',
-        isProxySuspect: g.isProxy, txBytes: g.tx, rxBytes: g.rx, totalBytes: g.tx + g.rx,
+        ipInfo: (groupBy === 'app' && g.endpoints.size > 1) ? '' : g.ipInfo,
+        isProxySuspect: g.isProxy, isP2pSuspect: g.isP2p, txBytes: g.tx, rxBytes: g.rx, totalBytes: g.tx + g.rx,
         hits: g.hits, domainsCount: g.domains.size, endpointsCount: g.endpoints.size, lastSeen: g.lastSeen,
       }));
 
@@ -1356,6 +1639,8 @@ const server = http.createServer(async (req, res) => {
         lastFlowTs: runtime.lastFlowTs || maxLastSeen, groupBy, mac,
         totalTxBytes: grandTx, totalRxBytes: grandRx, totalBytes: grandTx + grandRx,
         proxyTxBytes: proxyTx, proxyRxBytes: proxyRx, proxyTotalBytes: proxyTx + proxyRx,
+        p2pTxBytes: p2pTx, p2pRxBytes: p2pRx, p2pTotalBytes: p2pTx + p2pRx,
+        unresolvedIpCount: unresolvedIps.size,
         devices, apps, items, liveFlows,
       });
     }
@@ -1766,7 +2051,8 @@ const server = http.createServer(async (req, res) => {
           const tx = Math.max(0, Number(f.tx_bytes) || 0);
           const rx = Math.max(0, Number(f.rx_bytes) || 0);
           if (tx <= 0 && rx <= 0) continue;
-          const cls = classifyFlow(domain, dstIp, dstPort, proto);
+          const meta = store.ipCache?.[dstIp] || null;
+          const cls = classifyFlow(domain, dstIp, dstPort, proto, meta);
           const fk = `${mac}|${domain}|${dstIp}|${dstPort}|${proto}`;
           const prev = hb[fk];
           if (!prev) {
@@ -1774,13 +2060,15 @@ const server = http.createServer(async (req, res) => {
           } else {
             prev.txBytes += tx; prev.rxBytes += rx; prev.hits += 1; prev.appName = cls.appName; prev.isProxy = cls.isProxySuspect; prev.lastSeen = nowMs;
           }
-          liveBatch.push({ mac, domain, dstIp, dstPort, proto, appName: cls.appName, isProxySuspect: cls.isProxySuspect, txBytes: tx, rxBytes: rx, totalBytes: tx + rx, ts: nowMs });
+          liveBatch.push({ mac, domain, dstIp, dstPort, proto, appName: cls.appName, isProxySuspect: cls.isProxySuspect, ipInfo: formatIpMetaSummary(meta), txBytes: tx, rxBytes: rx, totalBytes: tx + rx, ts: nowMs });
           flowsAccepted++;
         }
         if (flowsAccepted > 0) {
           runtime.lastFlowTs = nowMs;
           runtime.liveFlows = liveBatch.sort((a, b2) => b2.totalBytes - a.totalBytes).slice(0, 40);
           scheduleSave();
+          const unres = liveBatch.filter((x) => !x.domain && !x.ipInfo && isPublicFlowIp(x.dstIp) && !classifyByCidr(x.dstIp)).map((x) => x.dstIp);
+          if (unres.length) void resolveIpBatchNow(unres, 20);
         }
       }
       runtime.lastProbeTs = nowMs;

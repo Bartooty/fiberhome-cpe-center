@@ -217,7 +217,28 @@ class LocalWebServer(
                 }
                 val out = db.queryFlows(mac, sMs, eMs, groupBy, q)
                 out.put("liveFlows", engine.getLiveFlowsJson(mac))
+                engine.enqueueFlowIpEnrichment(mac, sMs, eMs)
                 jsonResp(Response.Status.OK, out)
+            }
+
+            uri == "/api/traffic/flows/enrich" && method == Method.POST -> runBlocking {
+                val b = readBodyJson(session)
+                val mac = b.optString("mac").trim().takeIf { it.isNotBlank() }
+                val range = b.optString("range", "today")
+                val now = System.currentTimeMillis()
+                val (sMs, eMs) = when (range) {
+                    "1h" -> (now - 3_600_000L) to now
+                    "24h" -> (now - 86_400_000L) to now
+                    "7d" -> (now - 7L * 86_400_000L) to now
+                    else -> {
+                        val z = java.time.ZoneId.systemDefault()
+                        val startOfDay = java.time.LocalDate.now(z).atStartOfDay(z).toInstant().toEpochMilli()
+                        startOfDay to now
+                    }
+                }
+                val resolved = engine.enrichUnresolvedIpsNow(mac, sMs, eMs)
+                val remaining = db.getUnresolvedFlowIps(mac, sMs, eMs, 200).size
+                jsonResp(Response.Status.OK, JSONObject().put("ok", true).put("resolved", resolved).put("remaining", remaining))
             }
 
             uri == "/api/traffic/export.csv" -> {

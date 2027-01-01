@@ -54,6 +54,7 @@ class TrafficCollectorEngine(
     val liveDevices = ConcurrentHashMap<String, JSONObject>()
     private val speedHistory = CopyOnWriteArrayList<JSONObject>()
     @Volatile private var recentLiveFlows: List<JSONObject> = emptyList()
+    val ipResolver = IpWhoisResolver()
 
     private class RawTick(val tsSec: Long, val tx: Double, val rx: Double)
 
@@ -564,11 +565,18 @@ class TrafficCollectorEngine(
         val flowsArr = payload.optJSONArray("flows")
         val flowDeltas = ArrayList<TrafficDatabase.FlowDelta>()
         val liveList = ArrayList<JSONObject>()
+        val unresolvedIps = ArrayList<String>()
         if (flowsArr != null && flowsArr.length() > 0) {
+            val dstIps = ArrayList<String>(flowsArr.length())
+            for (i in 0 until flowsArr.length()) {
+                val ip = flowsArr.optJSONObject(i)?.optString("dst_ip")?.trim()?.lowercase().orEmpty()
+                if (ip.isNotBlank()) dstIps.add(ip)
+            }
+            val ipMetaMap = db.getIpMetaMap(dstIps)
             for (i in 0 until flowsArr.length()) {
                 val f = flowsArr.optJSONObject(i) ?: continue
                 val mac = f.optString("mac").uppercase()
-                val dstIp = f.optString("dst_ip").trim()
+                val dstIp = f.optString("dst_ip").trim().lowercase()
                 if (mac.isBlank() || dstIp.isBlank()) continue
                 val dstPort = f.optInt("dst_port", 0)
                 val proto = f.optString("proto", "tcp").lowercase().ifBlank { "tcp" }
@@ -576,7 +584,11 @@ class TrafficCollectorEngine(
                 val tx = f.optLong("tx_bytes", 0L).coerceAtLeast(0L)
                 val rx = f.optLong("rx_bytes", 0L).coerceAtLeast(0L)
                 if (tx <= 0L && rx <= 0L) continue
-                val cls = FlowClassifier.classify(domain, dstIp, dstPort, proto)
+                val meta = ipMetaMap[dstIp]
+                if (domain.isBlank() && meta == null && FlowClassifier.isPublicIp(dstIp) && FlowClassifier.classifyByCidr(dstIp) == null) {
+                    unresolvedIps.add(dstIp)
+                }
+                val cls = FlowClassifier.classify(domain, dstIp, dstPort, proto, meta)
                 flowDeltas.add(
                     TrafficDatabase.FlowDelta(
                         mac = mac,
@@ -599,6 +611,7 @@ class TrafficCollectorEngine(
                         .put("proto", proto)
                         .put("appName", cls.appName)
                         .put("isProxySuspect", cls.isProxySuspect)
+                        .put("ipInfo", meta?.summary().orEmpty())
                         .put("txBytes", tx)
                         .put("rxBytes", rx)
                         .put("totalBytes", tx + rx)
@@ -611,6 +624,9 @@ class TrafficCollectorEngine(
                 val topLive = liveList.sortedByDescending { it.optLong("totalBytes", 0L) }.take(40)
                 recentLiveFlows = topLive
             }
+            if (unresolvedIps.isNotEmpty()) {
+                ipResolver.enqueueBackground(unresolvedIps, db, scope)
+            }
         }
 
         lastProbeTs = now
@@ -620,6 +636,19 @@ class TrafficCollectorEngine(
             .put("accepted", accepted)
             .put("flowsAccepted", flowDeltas.size)
             .put("ts", now)
+    }
+
+    fun enqueueFlowIpEnrichment(mac: String?, startMs: Long, endMs: Long) {
+        val ips = db.getUnresolvedFlowIps(mac, startMs, endMs, 20)
+        if (ips.isNotEmpty()) {
+            ipResolver.enqueueBackground(ips, db, scope)
+        }
+    }
+
+    suspend fun enrichUnresolvedIpsNow(mac: String?, startMs: Long, endMs: Long): Int {
+        val ips = db.getUnresolvedFlowIps(mac, startMs, endMs, 80)
+        if (ips.isEmpty()) return 0
+        return ipResolver.resolveBatch(ips, db)
     }
 
     fun getLiveFlowsJson(mac: String? = null): JSONArray {

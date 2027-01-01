@@ -150,6 +150,10 @@ update_dns_cache() {
                         pending_cname = ""
                         pending_leaf = ""
                         pending_kind = ""
+                        if ((i - 2) >= 1 && $(i - 2) ~ /^[0-9]+$/ && $(i - 1) ~ /\//) {
+                            rid = $(i - 2) "|" $(i - 1)
+                            if (q != "" && q ~ /\./) req_q[rid] = q
+                        }
                         break
                     }
                 }
@@ -158,11 +162,15 @@ update_dns_cache() {
                 kind = ""
                 dom = ""
                 tgt = ""
+                rid = ""
                 for (i = 1; i <= NF; i++) {
                     if (($i == "reply" || $i == "cached") && (i + 3) <= NF && $(i + 2) == "is") {
                         kind = $i
                         dom = tolower($(i + 1))
                         tgt = tolower($(i + 3))
+                        if ((i - 2) >= 1 && $(i - 2) ~ /^[0-9]+$/ && $(i - 1) ~ /\//) {
+                            rid = $(i - 2) "|" $(i - 1)
+                        }
                         break
                     }
                 }
@@ -170,6 +178,9 @@ update_dns_cache() {
                 if (tgt == "<cname>") {
                     if (kind == "reply" || kind == "cached") {
                         gsub(/[^a-z0-9._-]/, "", dom)
+                        if (rid != "" && !(rid in req_q) && dom != "" && dom ~ /\./) {
+                            req_q[rid] = dom
+                        }
                         if (dom != "" && dom ~ /\./) {
                             if (pending_leaf != "" || (pending_kind != "" && pending_kind != kind)) {
                                 pending_cname = dom
@@ -188,16 +199,20 @@ update_dns_cache() {
                     next
                 }
                 if (tgt ~ /^</ || tgt == "nodata" || tgt == "nxdomain" || tgt == "nodata-ipv4" || tgt == "nodata-ipv6") {
-                    pending_cname = ""
-                    pending_leaf = ""
-                    pending_kind = ""
+                    if (rid == "") {
+                        pending_cname = ""
+                        pending_leaf = ""
+                        pending_kind = ""
+                    }
                     next
                 }
                 gsub(/[^a-z0-9._-]/, "", dom)
                 gsub(/[^a-z0-9.:_-]/, "", tgt)
                 if (dom == "" || tgt == "") next
                 if (is_ip(tgt)) {
-                    if (pending_cname != "" && pending_kind == kind && dom != pending_cname && (pending_leaf == "" || dom == pending_leaf)) {
+                    if (rid != "" && (rid in req_q)) {
+                        orig = req_q[rid]
+                    } else if (pending_cname != "" && pending_kind == kind && dom != pending_cname && (pending_leaf == "" || dom == pending_leaf)) {
                         pending_leaf = dom
                         orig = pending_cname
                     } else {
@@ -210,6 +225,9 @@ update_dns_cache() {
                         print tgt " " substr(orig, 1, 96)
                     }
                 } else if (tgt ~ /\./) {
+                    if (rid != "" && !(rid in req_q) && dom != "" && dom ~ /\./) {
+                        req_q[rid] = dom
+                    }
                     if (!(dom in cname_parent)) cname_parent[tgt] = dom
                     else cname_parent[tgt] = root_of(dom)
                     pending_cname = root_of(dom)

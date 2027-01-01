@@ -13,7 +13,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class TrafficDatabase(context: Context) :
-    SQLiteOpenHelper(context, "cpe_traffic.db", null, 3) {
+    SQLiteOpenHelper(context, "cpe_traffic.db", null, 4) {
 
     data class SecondDelta(
         val tsSec: Long,
@@ -41,14 +41,28 @@ class TrafficDatabase(context: Context) :
         var hits: Long = 0L,
         var lastSeen: Long = 0L,
         var isProxy: Boolean = false,
+        var isP2p: Boolean = false,
         var appName: String = "",
         var domain: String = "",
         var dstIp: String = "",
         var dstPort: Int = 0,
         var proto: String = "",
         var mac: String = "",
+        var ipInfo: String = "",
         val domains: HashSet<String> = HashSet(),
         val endpoints: HashSet<String> = HashSet()
+    )
+
+    private class RawFlowRow(
+        val mac: String,
+        val domain: String,
+        val dstIp: String,
+        val dstPort: Int,
+        val proto: String,
+        val tx: Long,
+        val rx: Long,
+        val hits: Long,
+        val lastSeen: Long
     )
 
     companion object {
@@ -183,6 +197,22 @@ class TrafficDatabase(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS ip_whois_cache (
+                ip TEXT PRIMARY KEY,
+                country TEXT DEFAULT '',
+                country_code TEXT DEFAULT '',
+                region TEXT DEFAULT '',
+                city TEXT DEFAULT '',
+                isp TEXT DEFAULT '',
+                org TEXT DEFAULT '',
+                asn TEXT DEFAULT '',
+                reverse_host TEXT DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS kv_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -223,6 +253,24 @@ class TrafficDatabase(context: Context) :
                     hit_count INTEGER NOT NULL DEFAULT 1,
                     last_seen INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (hour_ts, mac, domain, dst_ip, dst_port, proto)
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 4) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS ip_whois_cache (
+                    ip TEXT PRIMARY KEY,
+                    country TEXT DEFAULT '',
+                    country_code TEXT DEFAULT '',
+                    region TEXT DEFAULT '',
+                    city TEXT DEFAULT '',
+                    isp TEXT DEFAULT '',
+                    org TEXT DEFAULT '',
+                    asn TEXT DEFAULT '',
+                    reverse_host TEXT DEFAULT '',
+                    updated_at INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -845,6 +893,8 @@ class TrafficDatabase(context: Context) :
     fun pruneOldFlowSamples(daysToKeep: Long = 7) {
         val cutoff = System.currentTimeMillis() - daysToKeep * 86_400_000L
         writableDatabase.delete("traffic_flows_hourly", "hour_ts < ?", arrayOf(cutoff.toString()))
+        val whoisCutoff = System.currentTimeMillis() - 30L * 86_400_000L
+        writableDatabase.delete("ip_whois_cache", "updated_at < ?", arrayOf(whoisCutoff.toString()))
     }
 
     fun addFlowDeltasBatch(tsMs: Long, flows: List<FlowDelta>) {
@@ -881,6 +931,106 @@ class TrafficDatabase(context: Context) :
         } finally {
             db.endTransaction()
         }
+    }
+
+    fun getIpMetaMap(ips: Collection<String>): Map<String, FlowClassifier.IpMeta> {
+        val clean = ips.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return emptyMap()
+        val out = HashMap<String, FlowClassifier.IpMeta>()
+        for (chunk in clean.chunked(200)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                """
+                SELECT ip, country, country_code, region, city, isp, org, asn, reverse_host, updated_at
+                FROM ip_whois_cache
+                WHERE ip IN ($placeholders)
+                """.trimIndent(),
+                chunk.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val ip = c.getString(0) ?: continue
+                    out[ip] = FlowClassifier.IpMeta(
+                        ip = ip,
+                        country = c.getString(1) ?: "",
+                        countryCode = c.getString(2) ?: "",
+                        region = c.getString(3) ?: "",
+                        city = c.getString(4) ?: "",
+                        isp = c.getString(5) ?: "",
+                        org = c.getString(6) ?: "",
+                        asn = c.getString(7) ?: "",
+                        reverse = c.getString(8) ?: "",
+                        updatedAt = c.getLong(9)
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    fun upsertIpMetaBatch(list: List<FlowClassifier.IpMeta>) {
+        if (list.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (m in list) {
+                val ip = m.ip.trim().lowercase()
+                if (ip.isBlank()) continue
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO ip_whois_cache
+                    (ip, country, country_code, region, city, isp, org, asn, reverse_host, updated_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf(ip, m.country, m.countryCode, m.region, m.city, m.isp, m.org, m.asn, m.reverse, m.updatedAt)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getUnresolvedFlowIps(mac: String?, startMs: Long, endMs: Long, limit: Int = 40): List<String> {
+        val startHour = (minOf(startMs, endMs) / 3_600_000L) * 3_600_000L
+        val endHour = (maxOf(startMs, endMs) / 3_600_000L) * 3_600_000L
+        val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
+        val normMac = mac?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val sql = if (normMac != null) {
+            """
+            SELECT LOWER(f.dst_ip) AS ip, SUM(f.tx_bytes + f.rx_bytes) AS tot
+            FROM traffic_flows_hourly f
+            LEFT JOIN ip_whois_cache w ON LOWER(f.dst_ip) = w.ip
+            WHERE f.hour_ts BETWEEN ? AND ? AND f.mac = ? AND f.domain = ''
+              AND (w.ip IS NULL OR w.updated_at < ?)
+            GROUP BY LOWER(f.dst_ip)
+            ORDER BY tot DESC
+            LIMIT 200
+            """.trimIndent()
+        } else {
+            """
+            SELECT LOWER(f.dst_ip) AS ip, SUM(f.tx_bytes + f.rx_bytes) AS tot
+            FROM traffic_flows_hourly f
+            LEFT JOIN ip_whois_cache w ON LOWER(f.dst_ip) = w.ip
+            WHERE f.hour_ts BETWEEN ? AND ? AND f.domain = ''
+              AND (w.ip IS NULL OR w.updated_at < ?)
+            GROUP BY LOWER(f.dst_ip)
+            ORDER BY tot DESC
+            LIMIT 200
+            """.trimIndent()
+        }
+        val args = if (normMac != null) arrayOf(startHour.toString(), endHour.toString(), normMac, cutoff.toString())
+        else arrayOf(startHour.toString(), endHour.toString(), cutoff.toString())
+        val ips = ArrayList<String>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val ip = (c.getString(0) ?: "").trim().lowercase()
+                if (FlowClassifier.isPublicIp(ip) && FlowClassifier.classifyByCidr(ip) == null) {
+                    ips.add(ip)
+                    if (ips.size >= limit) break
+                }
+            }
+        }
+        return ips
     }
 
     fun queryFlows(mac: String?, startMs: Long, endMs: Long, groupBy: String, query: String?): JSONObject {
@@ -921,23 +1071,62 @@ class TrafficDatabase(context: Context) :
 
         val sql = if (normMac != null) {
             """
-            SELECT mac, domain, dst_ip, dst_port, proto, app_name, is_proxy,
+            SELECT mac, domain, dst_ip, dst_port, proto,
                    SUM(tx_bytes), SUM(rx_bytes), SUM(hit_count), MAX(last_seen)
             FROM traffic_flows_hourly
             WHERE hour_ts BETWEEN ? AND ? AND mac = ?
-            GROUP BY mac, domain, dst_ip, dst_port, proto, app_name, is_proxy
+            GROUP BY mac, domain, dst_ip, dst_port, proto
             """.trimIndent()
         } else {
             """
-            SELECT mac, domain, dst_ip, dst_port, proto, app_name, is_proxy,
+            SELECT mac, domain, dst_ip, dst_port, proto,
                    SUM(tx_bytes), SUM(rx_bytes), SUM(hit_count), MAX(last_seen)
             FROM traffic_flows_hourly
             WHERE hour_ts BETWEEN ? AND ?
-            GROUP BY mac, domain, dst_ip, dst_port, proto, app_name, is_proxy
+            GROUP BY mac, domain, dst_ip, dst_port, proto
             """.trimIndent()
         }
         val args = if (normMac != null) arrayOf(startHour.toString(), endHour.toString(), normMac)
         else arrayOf(startHour.toString(), endHour.toString())
+
+        val rawRows = ArrayList<RawFlowRow>()
+        val distinctIps = HashSet<String>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val rMac = c.getString(0) ?: continue
+                val dom = (c.getString(1) ?: "").trim().lowercase()
+                val dstIp = (c.getString(2) ?: "").trim().lowercase()
+                val dstPort = c.getInt(3)
+                val proto = (c.getString(4) ?: "tcp").lowercase()
+                val tx = c.getLong(5)
+                val rx = c.getLong(6)
+                val hits = c.getLong(7)
+                val seen = c.getLong(8)
+                if (tx <= 0L && rx <= 0L) continue
+                rawRows.add(RawFlowRow(rMac, dom, dstIp, dstPort, proto, tx, rx, hits, seen))
+                if (dstIp.isNotBlank()) distinctIps.add(dstIp)
+            }
+        }
+
+        val ipMetaMap = getIpMetaMap(distinctIps)
+        val metaCutoff = System.currentTimeMillis() - 7L * 86_400_000L
+        val highPortGenericIps = HashSet<String>()
+        val unresolvedIps = HashSet<String>()
+
+        // Pass 1: classify on-the-fly with latest rules + offline CIDR + cached WHOIS
+        val classified = ArrayList<Pair<RawFlowRow, FlowClassifier.Result>>(rawRows.size)
+        for (r in rawRows) {
+            val meta = ipMetaMap[r.dstIp]
+            if (r.domain.isBlank() && (meta == null || meta.updatedAt < metaCutoff) && FlowClassifier.isPublicIp(r.dstIp) && FlowClassifier.classifyByCidr(r.dstIp) == null) {
+                unresolvedIps.add(r.dstIp)
+            }
+            val cls = FlowClassifier.classify(r.domain, r.dstIp, r.dstPort, r.proto, meta)
+            if (cls.kind == "high_port" && cls.appName == "高端口直连 (代理/P2P/PCDN)") {
+                highPortGenericIps.add(r.dstIp)
+            }
+            classified.add(r to cls)
+        }
+        val isP2pSwarm = highPortGenericIps.size >= 12
 
         val appMap = HashMap<String, FlowAcc>()
         val groupMap = HashMap<String, FlowAcc>()
@@ -945,70 +1134,72 @@ class TrafficDatabase(context: Context) :
         var grandRx = 0L
         var proxyTx = 0L
         var proxyRx = 0L
+        var p2pTx = 0L
+        var p2pRx = 0L
 
-        readableDatabase.rawQuery(sql, args).use { c ->
-            while (c.moveToNext()) {
-                val rMac = c.getString(0) ?: continue
-                val dom = c.getString(1) ?: ""
-                val dstIp = c.getString(2) ?: ""
-                val dstPort = c.getInt(3)
-                val proto = c.getString(4) ?: "tcp"
-                val app = (c.getString(5) ?: "").ifBlank { "未知流量" }
-                val isProxy = c.getInt(6) == 1
-                val tx = c.getLong(7)
-                val rx = c.getLong(8)
-                val hits = c.getLong(9)
-                val seen = c.getLong(10)
-                if (tx <= 0L && rx <= 0L) continue
+        for ((r, rawCls) in classified) {
+            val isSwarmRow = isP2pSwarm && rawCls.kind == "high_port" && rawCls.appName == "高端口直连 (代理/P2P/PCDN)"
+            val app = if (isSwarmRow) "多IP高端口 (疑似 P2P / PCDN)" else rawCls.appName
+            val isProxy = if (isSwarmRow) false else rawCls.isProxySuspect
+            val isP2p = isSwarmRow
+            val meta = ipMetaMap[r.dstIp]
+            val ipInfo = meta?.summary() ?: ""
 
-                if (q != null) {
-                    val hay = "$app $dom $dstIp $dstPort $proto".lowercase()
-                    if (!hay.contains(q)) continue
-                }
-
-                grandTx += tx
-                grandRx += rx
-                if (isProxy) {
-                    proxyTx += tx
-                    proxyRx += rx
-                }
-
-                val appAcc = appMap.getOrPut(app) { FlowAcc(appName = app) }
-                appAcc.tx += tx
-                appAcc.rx += rx
-                appAcc.hits += hits
-                if (seen > appAcc.lastSeen) appAcc.lastSeen = seen
-                if (isProxy) appAcc.isProxy = true
-                if (dom.isNotBlank()) appAcc.domains.add(dom)
-                appAcc.endpoints.add("$dstIp:$dstPort")
-
-                val key = when (groupBy) {
-                    "app" -> app
-                    "endpoint" -> "$rMac|$dstIp|$dstPort|$proto"
-                    else -> if (dom.isNotBlank()) "D|$dom|$app" else "I|$dstIp|$dstPort|$proto|$app"
-                }
-                val gAcc = groupMap.getOrPut(key) {
-                    FlowAcc(
-                        appName = app,
-                        domain = dom,
-                        dstIp = dstIp,
-                        dstPort = dstPort,
-                        proto = proto,
-                        mac = rMac
-                    )
-                }
-                gAcc.tx += tx
-                gAcc.rx += rx
-                gAcc.hits += hits
-                if (seen > gAcc.lastSeen) gAcc.lastSeen = seen
-                if (isProxy) gAcc.isProxy = true
-                if (groupBy == "endpoint" && gAcc.domain.isBlank() && dom.isNotBlank()) {
-                    gAcc.domain = dom
-                    gAcc.appName = app
-                }
-                if (dom.isNotBlank()) gAcc.domains.add(dom)
-                gAcc.endpoints.add("$dstIp:$dstPort")
+            if (q != null) {
+                val hay = "$app ${r.domain} ${r.dstIp} ${r.dstPort} ${r.proto} $ipInfo".lowercase()
+                if (!hay.contains(q)) continue
             }
+
+            grandTx += r.tx
+            grandRx += r.rx
+            if (isProxy) {
+                proxyTx += r.tx
+                proxyRx += r.rx
+            }
+            if (isP2p) {
+                p2pTx += r.tx
+                p2pRx += r.rx
+            }
+
+            val appAcc = appMap.getOrPut(app) { FlowAcc(appName = app) }
+            appAcc.tx += r.tx
+            appAcc.rx += r.rx
+            appAcc.hits += r.hits
+            if (r.lastSeen > appAcc.lastSeen) appAcc.lastSeen = r.lastSeen
+            if (isProxy) appAcc.isProxy = true
+            if (isP2p) appAcc.isP2p = true
+            if (r.domain.isNotBlank()) appAcc.domains.add(r.domain)
+            appAcc.endpoints.add("${r.dstIp}:${r.dstPort}")
+
+            val key = when (groupBy) {
+                "app" -> app
+                "endpoint" -> "${r.mac}|${r.dstIp}|${r.dstPort}|${r.proto}"
+                else -> if (r.domain.isNotBlank()) "D|${r.domain}|$app" else "I|${r.dstIp}|${r.dstPort}|${r.proto}|$app"
+            }
+            val gAcc = groupMap.getOrPut(key) {
+                FlowAcc(
+                    appName = app,
+                    domain = r.domain,
+                    dstIp = r.dstIp,
+                    dstPort = r.dstPort,
+                    proto = r.proto,
+                    mac = r.mac,
+                    ipInfo = ipInfo
+                )
+            }
+            gAcc.tx += r.tx
+            gAcc.rx += r.rx
+            gAcc.hits += r.hits
+            if (r.lastSeen > gAcc.lastSeen) gAcc.lastSeen = r.lastSeen
+            if (isProxy) gAcc.isProxy = true
+            if (isP2p) gAcc.isP2p = true
+            if (gAcc.ipInfo.isBlank() && ipInfo.isNotBlank()) gAcc.ipInfo = ipInfo
+            if (groupBy == "endpoint" && gAcc.domain.isBlank() && r.domain.isNotBlank()) {
+                gAcc.domain = r.domain
+                gAcc.appName = app
+            }
+            if (r.domain.isNotBlank()) gAcc.domains.add(r.domain)
+            gAcc.endpoints.add("${r.dstIp}:${r.dstPort}")
         }
 
         val appsArr = JSONArray()
@@ -1022,6 +1213,7 @@ class TrafficDatabase(context: Context) :
                     .put("rxBytes", a.rx)
                     .put("totalBytes", a.tx + a.rx)
                     .put("isProxySuspect", a.isProxy)
+                    .put("isP2pSuspect", a.isP2p)
                     .put("domainsCount", a.domains.size)
                     .put("endpointsCount", a.endpoints.size)
                     .put("topDomains", topDomArr)
@@ -1042,7 +1234,9 @@ class TrafficDatabase(context: Context) :
                     .put("dstPort", if (groupBy == "app" && it.endpoints.size > 1) 0 else it.dstPort)
                     .put("proto", if (groupBy == "app") "" else it.proto)
                     .put("mac", if (groupBy == "endpoint") it.mac else "")
+                    .put("ipInfo", if (groupBy == "app" && it.endpoints.size > 1) "" else it.ipInfo)
                     .put("isProxySuspect", it.isProxy)
+                    .put("isP2pSuspect", it.isP2p)
                     .put("txBytes", it.tx)
                     .put("rxBytes", it.rx)
                     .put("totalBytes", it.tx + it.rx)
@@ -1064,6 +1258,10 @@ class TrafficDatabase(context: Context) :
             .put("proxyTxBytes", proxyTx)
             .put("proxyRxBytes", proxyRx)
             .put("proxyTotalBytes", proxyTx + proxyRx)
+            .put("p2pTxBytes", p2pTx)
+            .put("p2pRxBytes", p2pRx)
+            .put("p2pTotalBytes", p2pTx + p2pRx)
+            .put("unresolvedIpCount", unresolvedIps.size)
             .put("devices", devicesArr)
             .put("apps", appsArr)
             .put("items", itemsArr)

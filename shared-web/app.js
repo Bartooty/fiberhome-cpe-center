@@ -702,6 +702,10 @@
       const proxyTot = Number(res.proxyTotalBytes) || 0;
       const proxyRx = Number(res.proxyRxBytes) || 0;
       const proxyPct = tot > 0 ? ((proxyTot / tot) * 100).toFixed(1) : '0.0';
+      const p2pTot = Number(res.p2pTotalBytes) || 0;
+      const p2pRx = Number(res.p2pRxBytes) || 0;
+      const p2pPct = tot > 0 ? ((p2pTot / tot) * 100).toFixed(1) : '0.0';
+      const unresCnt = Number(res.unresolvedIpCount) || 0;
       const topDl = [...apps].sort((a, b) => (Number(b.rxBytes) || 0) - (Number(a.rxBytes) || 0))[0];
 
       if (!res.hasFlowData) {
@@ -712,16 +716,24 @@
           </div>`;
       } else {
         const topDlHtml = topDl
-          ? `下载头号大户：<b class="c-down">${esc(topDl.appName)}</b>（下载 ${fmtBytes(topDl.rxBytes || 0)}，占总下载 ${totRx > 0 ? ((topDl.rxBytes / totRx) * 100).toFixed(1) : '0.0'}%${topDl.isProxySuspect ? ' · <span class="tag amber">疑似代理/VPN</span>' : ''}）`
+          ? `下载头号大户：<b class="c-down">${esc(topDl.appName)}</b>（下载 ${fmtBytes(topDl.rxBytes || 0)}，占总下载 ${totRx > 0 ? ((topDl.rxBytes / totRx) * 100).toFixed(1) : '0.0'}%${topDl.isP2pSuspect ? ' · <span class="tag blue">疑似 P2P/PCDN</span>' : topDl.isProxySuspect ? ' · <span class="tag amber">疑似代理/VPN</span>' : ''}）`
           : '暂无下载大户记录';
+        const p2pLine = p2pTot > 0
+          ? `<div>P2P / PCDN 多节点嫌疑：<b>${fmtBytes(p2pTot)}</b>（占 <b>${p2pPct}%</b>，其中下载 ${fmtBytes(p2pRx)}）</div>`
+          : '';
+        const unresHint = unresCnt > 0
+          ? `<div class="card-sub" style="margin-top:4px">仍有 <b>${unresCnt}</b> 个未解析公网 IP 待归属查询（系统后台会自动分批识别，也可点击右上角「🌐 补查 IP 归属」立即补查）。</div>`
+          : '';
         const proxyWarn = Number(proxyPct) >= 35
           ? `<span class="tag amber">占比偏高</span> 代理隧道内真实 App 域名在路由器侧不可见，请结合手机代理软件日志或 <b>iPhone 设置 → 隐私与安全性 → App 隐私报告</b> 对照定位。`
-          : '直连流量已自动通过 DNS CNAME 还原真实域名并归类到对应软件/服务。';
+          : '直连流量已通过 DNS CNAME、离线 CIDR 与 IP 归属（ASN/运营商/PTR）综合归类。';
         $('flowInsightsBox').innerHTML = `
           <div>已追踪总流量：<b>${fmtBytes(tot)}</b>（上传 <span class="c-up">${fmtBytes(totTx)}</span> / 下载 <span class="c-down">${fmtBytes(totRx)}</span>）</div>
           <div>${topDlHtml}</div>
           <div>代理/VPN 隧道嫌疑：<b>${fmtBytes(proxyTot)}</b>（占 <b>${proxyPct}%</b>，其中下载 ${fmtBytes(proxyRx)}）</div>
+          ${p2pLine}
           <div class="card-sub mt-12" style="line-height:1.55">${proxyWarn}</div>
+          ${unresHint}
           <div class="card-sub" style="margin-top:4px">最近上报：${res.lastFlowTs ? fmtTime(res.lastFlowTs) : '-'}</div>`;
       }
 
@@ -733,7 +745,8 @@
           const ep = fmtEndpoint(f.dstIp, f.dstPort);
           const lbl = f.domain || ep;
           const cls = f.isProxySuspect ? 'amber' : 'blue';
-          return `<span class="tag ${cls}" title="${esc(f.appName)} · ${esc(ep)} ${esc(f.proto)}">${esc(f.appName)} · ${esc(lbl)} ↓${fmtBytes(f.rxBytes)}</span>`;
+          const infoTip = f.ipInfo ? ` · ${f.ipInfo}` : '';
+          return `<span class="tag ${cls}" title="${esc(f.appName)} · ${esc(ep)} ${esc(f.proto)}${esc(infoTip)}">${esc(f.appName)} · ${esc(lbl)} ↓${fmtBytes(f.rxBytes)}</span>`;
         }).join('');
       } else {
         $('flowLiveWrap').style.display = 'none';
@@ -749,7 +762,11 @@
       $('flowTbody').innerHTML = items.map((it) => {
         const pct = Math.min(100, ((Number(it.totalBytes) || 0) / denom) * 100);
         const txPct = it.totalBytes > 0 ? (it.txBytes / it.totalBytes) * 100 : 0;
-        const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理/隧道嫌疑</span>' : '';
+        const proxyTag = it.isP2pSuspect
+          ? ' <span class="tag blue">疑似 P2P/PCDN</span>'
+          : it.isProxySuspect
+            ? ' <span class="tag amber">代理/隧道嫌疑</span>'
+            : '';
         const clickable = state.flowGroupBy === 'app';
         const epBase = it.dstPort > 0
           ? `${fmtEndpoint(it.dstIp, it.dstPort)}${it.proto ? ' / ' + it.proto.toUpperCase() : ''}`
@@ -760,10 +777,12 @@
         const subText = state.flowGroupBy === 'app'
           ? (it.domain ? `示例域名: ${it.domain}${it.domainsCount > 3 ? ' ...' : ''}` : `共 ${it.endpointsCount || 0} 个目标 IP`)
           : (it.domain || '未解析到域名（直连 IP / 加密 DNS）');
+        const ipInfoLine = it.ipInfo ? `<div class="dev-meta" style="color:var(--primary)">${esc(it.ipInfo)}</div>` : '';
         return `<tr ${clickable ? `style="cursor:pointer" data-drill-app="${esc(it.appName)}"` : ''}>
           <td><div class="dev-name-cell">
             <div class="dev-primary">${esc(it.appName)}${proxyTag}</div>
             <div class="dev-meta">${esc(subText)}</div>
+            ${ipInfoLine}
           </div></td>
           <td class="dev-meta" style="white-space:nowrap">${esc(epText)}${it.mac ? `<br>${esc(it.mac)}` : ''}</td>
           <td class="num c-up">${fmtBytes(it.txBytes)}</td>
@@ -800,7 +819,7 @@
         <td class="num c-up">${fmtBytes(totTx)}</td>
         <td class="num c-down">${fmtBytes(totRx)}</td>
         <td class="num c-total">${fmtBytes(tot)}</td>
-        <td colspan="2">代理嫌疑 ${proxyPct}%</td>
+        <td colspan="2">代理嫌疑 ${proxyPct}%${p2pTot > 0 ? ` · P2P ${p2pPct}%` : ''}</td>
       </tr>`;
     } catch (e) {
       if (reqId !== state.flowSeq) return;
@@ -1104,9 +1123,14 @@
           ? (String(it.dstIp).includes(':') ? `[${it.dstIp}]:${it.dstPort}` : `${it.dstIp}:${it.dstPort}`)
           : (it.dstIp || '-');
         const sub = it.domain || ep;
-        const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理</span>' : '';
+        const proxyTag = it.isP2pSuspect
+          ? ' <span class="tag blue">P2P</span>'
+          : it.isProxySuspect
+            ? ' <span class="tag amber">代理</span>'
+            : '';
+        const infoHtml = it.ipInfo ? `<div class="dev-meta" style="color:var(--primary)">${esc(it.ipInfo)}</div>` : '';
         return `<tr>
-          <td><div class="dev-primary" style="font-size:12px">${esc(it.appName)}${proxyTag}</div><div class="dev-meta">${esc(sub)}</div></td>
+          <td><div class="dev-primary" style="font-size:12px">${esc(it.appName)}${proxyTag}</div><div class="dev-meta">${esc(sub)}</div>${infoHtml}</td>
           <td class="num c-up">${fmtBytes(it.txBytes)}</td>
           <td class="num c-down">${fmtBytes(it.rxBytes)}</td>
           <td class="num"><b>${fmtBytes(it.totalBytes)}</b></td>
@@ -1472,6 +1496,20 @@
         loadTrafficFlows();
       }, 250);
     };
+    bindAsync($('btnEnrichFlows'), 'onclick', async () => {
+      const r = await api('/api/traffic/flows/enrich', {
+        method: 'POST',
+        body: JSON.stringify({ mac: state.flowMac, range: state.flowRange }),
+      });
+      const rem = Number(r.remaining) || 0;
+      if (r.resolved > 0) {
+        const suffix = rem > 0 ? `（剩余 ${rem} 个可再点一次或等后台自动补全）` : '';
+        toast(`已补查识别 ${r.resolved} 个公网 IP 归属${suffix}`, 'ok');
+      } else {
+        toast(rem > 0 ? `暂未查到新结果（仍有 ${rem} 个待查，可能网络繁忙）` : '当前没有新的待补查公网 IP（或已全部缓存）', '');
+      }
+      await loadTrafficFlows();
+    });
     bindAsync($('btnReloadFlows'), 'onclick', loadTrafficFlows);
     document.querySelectorAll('#rqPresets .rq-chip').forEach((chip) => {
       bindAsync(chip, 'onclick', async () => {
