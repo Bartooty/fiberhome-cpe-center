@@ -453,23 +453,36 @@ build_json_iptables() {
 post_json() {
     payload="$1"
     [ -z "$INGEST_URL" ] && return 1
+    sep="?"
+    case "$INGEST_URL" in *\?*) sep="&" ;; esac
+    url_tok="${INGEST_URL}${sep}token=${PROBE_TOKEN}"
     if command -v curl >/dev/null 2>&1; then
+        printf '%s' "$payload" > /tmp/.cpe_payload
         curl -fsS -m 5 -X POST "$INGEST_URL" \
             -H "Content-Type: application/json" \
             -H "X-Probe-Token: $PROBE_TOKEN" \
-            -d "$payload" >/dev/null 2>&1
+            --data-binary @/tmp/.cpe_payload >/dev/null 2>&1
+        rc=$?
+        rm -f /tmp/.cpe_payload
+        return $rc
     elif command -v uclient-fetch >/dev/null 2>&1; then
         uclient-fetch -q -T 5 -O /dev/null \
             --header="Content-Type: application/json" \
             --header="X-Probe-Token: $PROBE_TOKEN" \
             --post-data="$payload" \
-            "$INGEST_URL" >/dev/null 2>&1
+            "$INGEST_URL" >/dev/null 2>&1 || \
+        uclient-fetch -q -T 5 -O /dev/null \
+            --post-data="$payload" \
+            "$url_tok" >/dev/null 2>&1
     elif command -v wget >/dev/null 2>&1; then
         wget -q -T 5 -O /dev/null \
             --header="Content-Type: application/json" \
             --header="X-Probe-Token: $PROBE_TOKEN" \
             --post-data="$payload" \
-            "$INGEST_URL" >/dev/null 2>&1
+            "$INGEST_URL" >/dev/null 2>&1 || \
+        wget -q -T 5 -O /dev/null \
+            --post-data="$payload" \
+            "$url_tok" >/dev/null 2>&1
     fi
 }
 

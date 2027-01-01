@@ -683,10 +683,17 @@
         }
       }
 
+      const fmtEndpoint = (ip, port) => {
+        const s = String(ip || '');
+        if (!s) return '-';
+        if (!port || Number(port) <= 0) return s;
+        return s.includes(':') ? `[${s}]:${port}` : `${s}:${port}`;
+      };
       const apps = res.apps || [];
       donutChart(
         $('chartFlowDonut'),
-        apps.slice(0, 6).map((a) => ({ label: a.appName, value: a.totalBytes }))
+        apps.map((a) => ({ label: a.appName, value: a.totalBytes })),
+        { emptyText: '暂无软件流向占比数据', otherLabel: '其他软件/服务' }
       );
 
       const tot = Number(res.totalBytes) || 0;
@@ -723,9 +730,10 @@
       if (live.length) {
         $('flowLiveWrap').style.display = 'block';
         $('flowLiveList').innerHTML = live.slice(0, 10).map((f) => {
-          const lbl = f.domain || `${f.dstIp}:${f.dstPort}`;
+          const ep = fmtEndpoint(f.dstIp, f.dstPort);
+          const lbl = f.domain || ep;
           const cls = f.isProxySuspect ? 'amber' : 'blue';
-          return `<span class="tag ${cls}" title="${esc(f.appName)} · ${esc(f.dstIp)}:${esc(f.dstPort)} ${esc(f.proto)}">${esc(f.appName)} · ${esc(lbl)} ↓${fmtBytes(f.rxBytes)}</span>`;
+          return `<span class="tag ${cls}" title="${esc(f.appName)} · ${esc(ep)} ${esc(f.proto)}">${esc(f.appName)} · ${esc(lbl)} ↓${fmtBytes(f.rxBytes)}</span>`;
         }).join('');
       } else {
         $('flowLiveWrap').style.display = 'none';
@@ -744,7 +752,7 @@
         const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理/隧道嫌疑</span>' : '';
         const clickable = state.flowGroupBy === 'app';
         const epBase = it.dstPort > 0
-          ? `${it.dstIp}:${it.dstPort}${it.proto ? ' / ' + it.proto.toUpperCase() : ''}`
+          ? `${fmtEndpoint(it.dstIp, it.dstPort)}${it.proto ? ' / ' + it.proto.toUpperCase() : ''}`
           : (it.dstIp || '-');
         const epText = (state.flowGroupBy === 'domain' && (it.endpointsCount || 0) > 1)
           ? `${epBase} (+${it.endpointsCount - 1})`
@@ -1092,7 +1100,10 @@
         return;
       }
       $('dmFlowTbody').innerHTML = items.map((it) => {
-        const sub = it.domain || `${it.dstIp}:${it.dstPort}`;
+        const ep = it.dstIp && it.dstPort > 0
+          ? (String(it.dstIp).includes(':') ? `[${it.dstIp}]:${it.dstPort}` : `${it.dstIp}:${it.dstPort}`)
+          : (it.dstIp || '-');
+        const sub = it.domain || ep;
         const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理</span>' : '';
         return `<tr>
           <td><div class="dev-primary" style="font-size:12px">${esc(it.appName)}${proxyTag}</div><div class="dev-meta">${esc(sub)}</div></td>

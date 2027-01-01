@@ -78,7 +78,12 @@ class LocalWebServer(
     private fun readBodyJson(session: IHTTPSession): JSONObject {
         val files = HashMap<String, String>()
         session.parseBody(files)
-        val raw = files["postData"].orEmpty()
+        var raw = files["postData"].orEmpty()
+        if (raw.isBlank()) {
+            // NanoHTTPD 2.3.1 puts raw JSON into parameters keys if Content-Type is application/x-www-form-urlencoded
+            val jsonKey = session.parameters.keys.firstOrNull { it.trimStart().startsWith("{") }
+            if (jsonKey != null) raw = jsonKey
+        }
         if (raw.isBlank()) return JSONObject()
         return try {
             JSONObject(raw)
@@ -549,7 +554,9 @@ class LocalWebServer(
 
             uri == "/api/openwrt/ingest" && method == Method.POST -> {
                 val expected = db.getOrCreateProbeToken()
-                val got = session.headers["x-probe-token"].orEmpty()
+                val got = session.headers["x-probe-token"].orEmpty().ifBlank {
+                    params["token"]?.firstOrNull().orEmpty()
+                }
                 if (expected.isNotBlank() && got != expected) {
                     return jsonResp(Response.Status.UNAUTHORIZED, JSONObject().put("error", "Invalid probe token"))
                 }

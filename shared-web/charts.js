@@ -161,11 +161,11 @@
     }
   }
 
-  function donutChart(container, items) {
+  function donutChart(container, items, opts = {}) {
     if (!container) return;
     const filtered = (items || []).filter((d) => (Number(d.value) || 0) > 0);
     if (!filtered.length) {
-      container.innerHTML = '<div class="empty">正在累计各设备流量...</div>';
+      container.innerHTML = `<div class="empty">${escXml(opts.emptyText || '正在累计各设备流量...')}</div>`;
       return;
     }
     const palette = ['#38bdf8', '#a78bfa', '#f59e0b', '#22c55e', '#f43f5e', '#14b8a6', '#64748b'];
@@ -178,7 +178,7 @@
     const display = filtered.length > 6
       ? [
           ...filtered.slice(0, 5),
-          { label: '其他设备', value: filtered.slice(5).reduce((s, d) => s + Number(d.value), 0) },
+          { label: opts.otherLabel || '其他设备', value: filtered.slice(5).reduce((s, d) => s + Number(d.value), 0) },
         ]
       : filtered;
 

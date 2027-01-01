@@ -1727,7 +1727,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
     if (p === '/api/openwrt/ingest' && req.method === 'POST') {
-      const tok = req.headers['x-probe-token'] || '';
+      const tok = req.headers['x-probe-token'] || u.searchParams.get('token') || '';
       if (store.settings.probeToken && tok !== store.settings.probeToken) {
         return sendJson(res, 401, { error: 'Invalid probe token' });
       }
