@@ -149,6 +149,7 @@ update_dns_cache() {
                         last_q = q
                         pending_cname = ""
                         pending_leaf = ""
+                        pending_kind = ""
                         break
                     }
                 }
@@ -170,13 +171,18 @@ update_dns_cache() {
                     if (kind == "reply" || kind == "cached") {
                         gsub(/[^a-z0-9._-]/, "", dom)
                         if (dom != "" && dom ~ /\./) {
-                            if (pending_leaf != "") {
+                            if (pending_leaf != "" || (pending_kind != "" && pending_kind != kind)) {
                                 pending_cname = dom
                                 pending_leaf = ""
+                                pending_kind = kind
                             } else if (pending_cname == "") {
                                 pending_cname = dom
+                                pending_kind = kind
                             }
-                            if (last_q != "" && pending_cname == "") pending_cname = last_q
+                            if (last_q != "" && pending_cname == "") {
+                                pending_cname = last_q
+                                pending_kind = kind
+                            }
                         }
                     }
                     next
@@ -184,25 +190,21 @@ update_dns_cache() {
                 if (tgt ~ /^</ || tgt == "nodata" || tgt == "nxdomain" || tgt == "nodata-ipv4" || tgt == "nodata-ipv6") {
                     pending_cname = ""
                     pending_leaf = ""
+                    pending_kind = ""
                     next
                 }
                 gsub(/[^a-z0-9._-]/, "", dom)
                 gsub(/[^a-z0-9.:_-]/, "", tgt)
                 if (dom == "" || tgt == "") next
                 if (is_ip(tgt)) {
-                    if (kind == "cached") {
+                    if (pending_cname != "" && pending_kind == kind && dom != pending_cname && (pending_leaf == "" || dom == pending_leaf)) {
+                        pending_leaf = dom
+                        orig = pending_cname
+                    } else {
                         pending_cname = ""
                         pending_leaf = ""
+                        pending_kind = ""
                         orig = root_of(dom)
-                    } else {
-                        if (pending_cname != "" && dom != pending_cname && (pending_leaf == "" || dom == pending_leaf)) {
-                            pending_leaf = dom
-                            orig = pending_cname
-                        } else {
-                            pending_cname = ""
-                            pending_leaf = ""
-                            orig = root_of(dom)
-                        }
                     }
                     if (orig != "" && orig ~ /\./) {
                         print tgt " " substr(orig, 1, 96)
@@ -212,10 +214,11 @@ update_dns_cache() {
                     else cname_parent[tgt] = root_of(dom)
                     pending_cname = root_of(dom)
                     pending_leaf = ""
+                    pending_kind = kind
                 }
             }
         '
-    } 2>/dev/null | awk '{m[$1]=$2} END {for (ip in m) print ip " " m[ip]}' | tail -n 2000 > "${DNS_CACHE_FILE}.tmp"
+    } 2>/dev/null | awk '{seq[$1]=++n; m[$1]=$2} END {for (ip in m) printf "%d %s %s\n", seq[ip], ip, m[ip]}' | sort -n | tail -n 2000 | awk '{print $2 " " $3}' > "${DNS_CACHE_FILE}.tmp"
     [ -s "${DNS_CACHE_FILE}.tmp" ] && mv "${DNS_CACHE_FILE}.tmp" "$DNS_CACHE_FILE" || rm -f "${DNS_CACHE_FILE}.tmp"
 }
 
@@ -322,7 +325,7 @@ collect_flow_deltas_json() {
             if (is_private(dst)) next
 
             key = proto "|" src "|" sport "|" dst "|" dport
-            print key, b_tx, b_rx > cur_f
+            printf "%s %.0f %.0f\n", key, b_tx, b_rx > cur_f
             if (first_run == 1) next
 
             dtx = (key in prev_tx && b_tx >= prev_tx[key]) ? (b_tx - prev_tx[key]) : b_tx
@@ -369,7 +372,7 @@ discover_clients() {
     awk '!seen[$1]++' /tmp/.cpe_arp > /tmp/.cpe_arp_u
     mv /tmp/.cpe_arp_u /tmp/.cpe_arp
     if command -v ip >/dev/null 2>&1; then
-        ip -6 neigh show dev "$LAN_IF" 2>/dev/null | awk '$1 !~ /^fe80:/ && $4=="lladdr" {print toupper($5)" "$1}' > /tmp/.cpe_arp6
+        ip -6 neigh show dev "$LAN_IF" 2>/dev/null | awk '$1 !~ /^fe80:/ {for(i=2;i<NF;i++) if($i=="lladdr" && $(i+1)!="") {print toupper($(i+1))" "$1; break}}' > /tmp/.cpe_arp6
     else
         : > /tmp/.cpe_arp6
     fi
@@ -388,7 +391,7 @@ discover_clients() {
 sum_nft_bytes() {
     dump="$1"
     needle="$2"
-    printf '%s\n' "$dump" | grep -F "\"$needle\"" | awk '{for(i=1;i<=NF;i++) if($i=="bytes") sum+=$(i+1)} END {print sum+0}'
+    printf '%s\n' "$dump" | grep -F "\"$needle\"" | awk '{for(i=1;i<=NF;i++) if($i=="bytes") sum+=$(i+1)} END {printf "%.0f\n", sum+0}'
 }
 
 build_json_nft() {
@@ -438,8 +441,8 @@ build_json_iptables() {
     printf '{"probe":"openwrt-iptables-v2","devices":['
     while read -r mac ip host; do
         [ -z "$mac" ] && continue
-        tx="$(printf '%s\n' "$tx_dump" | awk -v s="$ip" '$8==s {sum+=$2} END {print sum+0}')"
-        rx="$(printf '%s\n' "$rx_dump" | awk -v d="$ip" '$9==d {sum+=$2} END {print sum+0}')"
+        tx="$(printf '%s\n' "$tx_dump" | awk -v s="$ip" '$8==s {sum+=$2} END {printf "%.0f\n", sum+0}')"
+        rx="$(printf '%s\n' "$rx_dump" | awk -v d="$ip" '$9==d {sum+=$2} END {printf "%.0f\n", sum+0}')"
         [ "$first" -eq 0 ] && printf ','
         first=0
         printf '{"mac":"%s","ip":"%s","hostname":"%s","tx_bytes":%s,"rx_bytes":%s}' "$mac" "$ip" "$host" "$tx" "$rx"

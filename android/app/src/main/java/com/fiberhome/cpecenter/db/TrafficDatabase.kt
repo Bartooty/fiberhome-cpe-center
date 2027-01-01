@@ -894,7 +894,6 @@ class TrafficDatabase(context: Context) :
         }
 
         // First gather devices that have flow records in the range (unfiltered by mac/q)
-        val devTotals = HashMap<String, Long>()
         val devMeta = HashMap<String, JSONObject>()
         readableDatabase.rawQuery(
             """
@@ -908,7 +907,6 @@ class TrafficDatabase(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val m = c.getString(0) ?: continue
-                devTotals[m] = c.getLong(1)
                 devMeta[m] = JSONObject()
                     .put("mac", m)
                     .put("alias", c.getString(2) ?: "")
@@ -1004,6 +1002,10 @@ class TrafficDatabase(context: Context) :
                 gAcc.hits += hits
                 if (seen > gAcc.lastSeen) gAcc.lastSeen = seen
                 if (isProxy) gAcc.isProxy = true
+                if (groupBy == "endpoint" && gAcc.domain.isBlank() && dom.isNotBlank()) {
+                    gAcc.domain = dom
+                    gAcc.appName = app
+                }
                 if (dom.isNotBlank()) gAcc.domains.add(dom)
                 gAcc.endpoints.add("$dstIp:$dstPort")
             }

@@ -1319,6 +1319,10 @@ const server = http.createServer(async (req, res) => {
           g.tx += tx; g.rx += rx; g.hits += Number(r.hits) || 1;
           if ((Number(r.lastSeen) || 0) > g.lastSeen) g.lastSeen = Number(r.lastSeen) || 0;
           if (r.isProxy) g.isProxy = true;
+          if (groupBy === 'endpoint' && !g.domain && r.domain) {
+            g.domain = r.domain;
+            g.appName = appKey;
+          }
           if (r.domain) g.domains.add(r.domain);
           g.endpoints.add(`${r.dstIp}:${r.dstPort}`);
           groupMap.set(gKey, g);
@@ -1741,7 +1745,7 @@ const server = http.createServer(async (req, res) => {
         runtime.prevOwTx[mac] = tx;
         runtime.prevOwRx[mac] = rx;
         store.devices[mac] = { ...(store.devices[mac] || {}), mac, hostName: d.hostname || store.devices[mac]?.hostName || '', ip: d.ip || store.devices[mac]?.ip || '', lastSeen: Date.now() };
-        if (dTx > 0 || dRx > 0) addDaily(day, mac, dTx, dRx, 'openwrt');
+        if (store.settings.sourceMode !== 'cpe_api' && (dTx > 0 || dRx > 0)) addDaily(day, mac, dTx, dRx, 'openwrt');
         accepted++;
       }
       const nowMs = Date.now();

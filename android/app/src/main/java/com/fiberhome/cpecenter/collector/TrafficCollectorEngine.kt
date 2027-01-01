@@ -526,6 +526,7 @@ class TrafficCollectorEngine(
 
     fun ingestOpenWrtMetrics(payload: JSONObject): JSONObject {
         val now = System.currentTimeMillis()
+        val sourceMode = db.getSetting("sourceMode", "cpe_api")
         val devices = payload.optJSONArray("devices") ?: JSONArray()
         var accepted = 0
         for (i in 0 until devices.length()) {
@@ -555,7 +556,7 @@ class TrafficCollectorEngine(
                 ip = d.optString("ip"),
                 nowMs = now
             )
-            if (dTx > 0L || dRx > 0L) {
+            if (sourceMode != "cpe_api" && (dTx > 0L || dRx > 0L)) {
                 db.addTrafficDelta(now, mac, dTx, dRx, dTx, dRx, "openwrt")
             }
             accepted++

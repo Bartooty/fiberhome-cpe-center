@@ -790,7 +790,7 @@
 
           <div class="card">
             <div class="card-header"><h2 class="card-title">Cudy TR3000 (OpenWrt) 精确字节探针</h2></div>
-            <div class="card-sub mb-12">探针体积 &lt; 15KB，运行期零闪存写入，通过内核 nftables 按 MAC 精确统计上下行字节数。</div>
+            <div class="card-sub mb-12">探针体积 &lt; 20KB，运行期零闪存写入，通过内核 nftables + conntrack + 内存 DNS 日志精确统计按设备字节与软件/域名流向。</div>
             <div class="form-row mb-12">
               <label>上报接口地址 (Ingest URL)</label>
               <div class="code-box" id="owUrl">http://&lt;手机IP&gt;:8686/api/openwrt/ingest</div>
