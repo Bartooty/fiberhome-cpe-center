@@ -276,6 +276,63 @@
 
         <div class="card mb-12">
           <div class="card-header">
+            <h2 class="card-title">🔎 流量去向 / 域名与软件分析（OpenWrt 深度追踪）</h2>
+            <div class="inline-row">
+              <select class="select" id="flowDevSelect" style="width:185px">
+                <option value="">全部设备</option>
+              </select>
+              <div class="tabs" id="flowRangeTabs">
+                <button class="tab active" data-frange="today">今日</button>
+                <button class="tab" data-frange="1h">近1小时</button>
+                <button class="tab" data-frange="24h">近24小时</button>
+                <button class="tab" data-frange="7d">近7天</button>
+              </div>
+              <button type="button" class="btn btn-sm" id="btnReloadFlows">⟳ 刷新</button>
+            </div>
+          </div>
+          <div class="inline-row mb-12">
+            <div class="tabs" id="flowGroupTabs">
+              <button class="tab active" data-fgroup="app">按软件 / 服务</button>
+              <button class="tab" data-fgroup="domain">按精确域名</button>
+              <button class="tab" data-fgroup="endpoint">按 IP:端口 + 协议</button>
+            </div>
+            <input class="input" id="flowSearch" placeholder="搜索域名 / IP / 端口 / 软件..." style="flex:1;min-width:180px">
+          </div>
+          <div class="grid grid-2 mb-12">
+            <div class="metric-tile" style="display:flex;align-items:center;justify-content:center;min-height:175px">
+              <div class="chart-box" id="chartFlowDonut" style="min-height:160px"></div>
+            </div>
+            <div class="metric-tile" id="flowInsightsBox" style="line-height:1.75;font-size:12.5px">
+              <div class="empty">正在等待 OpenWrt 探针上报域名与连接流向...</div>
+            </div>
+          </div>
+          <div id="flowLiveWrap" class="mb-12" style="display:none">
+            <div class="card-sub mb-12">⚡ 最近 60 秒活跃连接（实时流向）</div>
+            <div id="flowLiveList" class="inline-row" style="gap:6px;flex-wrap:wrap"></div>
+          </div>
+          <div class="table-wrap">
+            <table id="flowTable" style="min-width:560px">
+              <thead>
+                <tr>
+                  <th>软件 / 服务 & 域名</th>
+                  <th>目标 IP : 端口 / 协议</th>
+                  <th class="num">上传 ↑</th>
+                  <th class="num">下载 ↓</th>
+                  <th class="num">总流量</th>
+                  <th>占比</th>
+                  <th class="num">最近活跃</th>
+                </tr>
+              </thead>
+              <tbody id="flowTbody">
+                <tr><td colspan="7" class="empty">尚未收到 OpenWrt 流向数据（请升级探针至 v2）</td></tr>
+              </tbody>
+              <tfoot id="flowTfoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mb-12">
+          <div class="card-header">
             <h2 class="card-title">按小时流量分布（近 7 天每小时各设备明细）</h2>
             <div class="inline-row">
               <input type="date" class="input" id="tfHourlyDate" style="width:145px">
@@ -789,6 +846,7 @@
         <div class="tabs" id="dmChartTabs">
           <button class="tab active" data-dmmode="hourly">按小时</button>
           <button class="tab" data-dmmode="daily">近14天按天</button>
+          <button class="tab" data-dmmode="flows">流量去向</button>
         </div>
         <input type="date" class="input" id="dmHourlyDate" style="width:140px;margin-left:auto">
       </div>
@@ -805,6 +863,19 @@
           </thead>
           <tbody id="dmHourlyTbody"></tbody>
           <tfoot id="dmHourlyTfoot"></tfoot>
+        </table>
+      </div>
+      <div id="dmFlowWrap" class="table-wrap mt-12" style="display:none;max-height:220px;overflow-y:auto">
+        <table style="min-width:0">
+          <thead>
+            <tr>
+              <th>软件 / 域名 / IP</th>
+              <th class="num">上传 ↑</th>
+              <th class="num">下载 ↓</th>
+              <th class="num">合计</th>
+            </tr>
+          </thead>
+          <tbody id="dmFlowTbody"></tbody>
         </table>
       </div>
     </div>

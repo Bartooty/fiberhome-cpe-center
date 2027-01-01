@@ -3,7 +3,7 @@ set -e
 
 /etc/init.d/cpe-traffic-probe stop 2>/dev/null || true
 /etc/init.d/cpe-traffic-probe disable 2>/dev/null || true
-rm -f /etc/init.d/cpe-traffic-probe /usr/bin/cpe-traffic-probe.sh /etc/config/cpe-probe /tmp/.cpe_arp /tmp/.cpe_arp6 /tmp/.cpe_clients
+rm -f /etc/init.d/cpe-traffic-probe /usr/bin/cpe-traffic-probe.sh /etc/config/cpe-probe /tmp/.cpe_arp /tmp/.cpe_arp6 /tmp/.cpe_clients /tmp/.cpe_dns_map /tmp/.cpe_dns_map.tmp /tmp/.cpe_ct_prev /tmp/.cpe_ct_cur /tmp/.cpe_ct_raw /tmp/.cpe_ip2mac
 nft delete table inet cpe_acct 2>/dev/null || true
 if command -v iptables >/dev/null 2>&1; then
     iptables -t mangle -D FORWARD -j CPE_TX 2>/dev/null || true

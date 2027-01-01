@@ -13,7 +13,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class TrafficDatabase(context: Context) :
-    SQLiteOpenHelper(context, "cpe_traffic.db", null, 2) {
+    SQLiteOpenHelper(context, "cpe_traffic.db", null, 3) {
 
     data class SecondDelta(
         val tsSec: Long,
@@ -21,6 +21,18 @@ class TrafficDatabase(context: Context) :
         val txBytes: Long,
         val rxBytes: Long,
         val source: String = "cpe_api"
+    )
+
+    data class FlowDelta(
+        val mac: String,
+        val dstIp: String,
+        val dstPort: Int,
+        val proto: String,
+        val domain: String,
+        val appName: String,
+        val isProxySuspect: Boolean,
+        val txBytes: Long,
+        val rxBytes: Long
     )
 
     companion object {
@@ -136,6 +148,25 @@ class TrafficDatabase(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS traffic_flows_hourly (
+                hour_ts INTEGER NOT NULL,
+                mac TEXT NOT NULL,
+                domain TEXT NOT NULL DEFAULT '',
+                dst_ip TEXT NOT NULL,
+                dst_port INTEGER NOT NULL DEFAULT 0,
+                proto TEXT NOT NULL DEFAULT 'tcp',
+                app_name TEXT NOT NULL DEFAULT '',
+                is_proxy INTEGER NOT NULL DEFAULT 0,
+                tx_bytes INTEGER NOT NULL DEFAULT 0,
+                rx_bytes INTEGER NOT NULL DEFAULT 0,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                last_seen INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (hour_ts, mac, domain, dst_ip, dst_port, proto)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS kv_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -155,6 +186,27 @@ class TrafficDatabase(context: Context) :
                     rx_bytes INTEGER NOT NULL DEFAULT 0,
                     source TEXT NOT NULL DEFAULT 'cpe_api',
                     PRIMARY KEY (ts_sec, mac)
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS traffic_flows_hourly (
+                    hour_ts INTEGER NOT NULL,
+                    mac TEXT NOT NULL,
+                    domain TEXT NOT NULL DEFAULT '',
+                    dst_ip TEXT NOT NULL,
+                    dst_port INTEGER NOT NULL DEFAULT 0,
+                    proto TEXT NOT NULL DEFAULT 'tcp',
+                    app_name TEXT NOT NULL DEFAULT '',
+                    is_proxy INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    last_seen INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (hour_ts, mac, domain, dst_ip, dst_port, proto)
                 )
                 """.trimIndent()
             )
@@ -772,6 +824,247 @@ class TrafficDatabase(context: Context) :
     fun pruneOldSecondSamples(daysToKeep: Long = 3) {
         val cutoffSec = (System.currentTimeMillis() / 1000L) - daysToKeep * 86_400L
         writableDatabase.delete("traffic_samples_second", "ts_sec < ?", arrayOf(cutoffSec.toString()))
+    }
+
+    fun pruneOldFlowSamples(daysToKeep: Long = 7) {
+        val cutoff = System.currentTimeMillis() - daysToKeep * 86_400_000L
+        writableDatabase.delete("traffic_flows_hourly", "hour_ts < ?", arrayOf(cutoff.toString()))
+    }
+
+    fun addFlowDeltasBatch(tsMs: Long, flows: List<FlowDelta>) {
+        if (flows.isEmpty()) return
+        val hourTs = (tsMs / 3_600_000L) * 3_600_000L
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (f in flows) {
+                if (f.txBytes <= 0L && f.rxBytes <= 0L) continue
+                val normMac = f.mac.uppercase()
+                val dom = f.domain.lowercase()
+                val proto = f.proto.lowercase().ifBlank { "tcp" }
+                val isProxyInt = if (f.isProxySuspect) 1 else 0
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO traffic_flows_hourly
+                    (hour_ts, mac, domain, dst_ip, dst_port, proto, app_name, is_proxy, tx_bytes, rx_bytes, hit_count, last_seen)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)
+                    """.trimIndent(),
+                    arrayOf(hourTs, normMac, dom, f.dstIp, f.dstPort, proto, f.appName, isProxyInt, tsMs)
+                )
+                db.execSQL(
+                    """
+                    UPDATE traffic_flows_hourly
+                    SET tx_bytes = tx_bytes + ?, rx_bytes = rx_bytes + ?, hit_count = hit_count + 1,
+                        app_name = ?, is_proxy = ?, last_seen = ?
+                    WHERE hour_ts = ? AND mac = ? AND domain = ? AND dst_ip = ? AND dst_port = ? AND proto = ?
+                    """.trimIndent(),
+                    arrayOf(f.txBytes, f.rxBytes, f.appName, isProxyInt, tsMs, hourTs, normMac, dom, f.dstIp, f.dstPort, proto)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun queryFlows(mac: String?, startMs: Long, endMs: Long, groupBy: String, query: String?): JSONObject {
+        val startHour = (minOf(startMs, endMs) / 3_600_000L) * 3_600_000L
+        val endHour = (maxOf(startMs, endMs) / 3_600_000L) * 3_600_000L
+        val normMac = mac?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val q = query?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+
+        val lastFlowTs = readableDatabase.rawQuery("SELECT MAX(last_seen) FROM traffic_flows_hourly", null).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        }
+
+        // First gather devices that have flow records in the range (unfiltered by mac/q)
+        val devTotals = HashMap<String, Long>()
+        val devMeta = HashMap<String, JSONObject>()
+        readableDatabase.rawQuery(
+            """
+            SELECT f.mac, SUM(f.tx_bytes + f.rx_bytes), COALESCE(d.alias, ''), COALESCE(d.hostname, ''), COALESCE(d.dev_name, ''), COALESCE(d.last_ip, '')
+            FROM traffic_flows_hourly f
+            LEFT JOIN devices d ON f.mac = d.mac
+            WHERE f.hour_ts BETWEEN ? AND ?
+            GROUP BY f.mac
+            """.trimIndent(),
+            arrayOf(startHour.toString(), endHour.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val m = c.getString(0) ?: continue
+                devTotals[m] = c.getLong(1)
+                devMeta[m] = JSONObject()
+                    .put("mac", m)
+                    .put("alias", c.getString(2) ?: "")
+                    .put("hostName", c.getString(3) ?: "")
+                    .put("devName", c.getString(4) ?: "")
+                    .put("ip", c.getString(5) ?: "")
+                    .put("totalBytes", c.getLong(1))
+            }
+        }
+        val devicesArr = JSONArray()
+        for (d in devMeta.values.sortedByDescending { it.optLong("totalBytes", 0L) }) devicesArr.put(d)
+
+        val sql = if (normMac != null) {
+            """
+            SELECT mac, domain, dst_ip, dst_port, proto, app_name, is_proxy,
+                   SUM(tx_bytes), SUM(rx_bytes), SUM(hit_count), MAX(last_seen)
+            FROM traffic_flows_hourly
+            WHERE hour_ts BETWEEN ? AND ? AND mac = ?
+            GROUP BY mac, domain, dst_ip, dst_port, proto, app_name, is_proxy
+            """.trimIndent()
+        } else {
+            """
+            SELECT mac, domain, dst_ip, dst_port, proto, app_name, is_proxy,
+                   SUM(tx_bytes), SUM(rx_bytes), SUM(hit_count), MAX(last_seen)
+            FROM traffic_flows_hourly
+            WHERE hour_ts BETWEEN ? AND ?
+            GROUP BY mac, domain, dst_ip, dst_port, proto, app_name, is_proxy
+            """.trimIndent()
+        }
+        val args = if (normMac != null) arrayOf(startHour.toString(), endHour.toString(), normMac)
+        else arrayOf(startHour.toString(), endHour.toString())
+
+        data class FlowAcc(
+            var tx: Long = 0L,
+            var rx: Long = 0L,
+            var hits: Long = 0L,
+            var lastSeen: Long = 0L,
+            var isProxy: Boolean = false,
+            var appName: String = "",
+            var domain: String = "",
+            var dstIp: String = "",
+            var dstPort: Int = 0,
+            var proto: String = "",
+            var mac: String = "",
+            val domains: HashSet<String> = HashSet(),
+            val endpoints: HashSet<String> = HashSet()
+        )
+
+        val appMap = HashMap<String, FlowAcc>()
+        val groupMap = HashMap<String, FlowAcc>()
+        var grandTx = 0L
+        var grandRx = 0L
+        var proxyTx = 0L
+        var proxyRx = 0L
+
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val rMac = c.getString(0) ?: continue
+                val dom = c.getString(1) ?: ""
+                val dstIp = c.getString(2) ?: ""
+                val dstPort = c.getInt(3)
+                val proto = c.getString(4) ?: "tcp"
+                val app = (c.getString(5) ?: "").ifBlank { "未知流量" }
+                val isProxy = c.getInt(6) == 1
+                val tx = c.getLong(7)
+                val rx = c.getLong(8)
+                val hits = c.getLong(9)
+                val seen = c.getLong(10)
+                if (tx <= 0L && rx <= 0L) continue
+
+                if (q != null) {
+                    val hay = "$app $dom $dstIp $dstPort $proto".lowercase()
+                    if (!hay.contains(q)) continue
+                }
+
+                grandTx += tx
+                grandRx += rx
+                if (isProxy) {
+                    proxyTx += tx
+                    proxyRx += rx
+                }
+
+                val appAcc = appMap.getOrPut(app) { FlowAcc(appName = app) }
+                appAcc.tx += tx
+                appAcc.rx += rx
+                appAcc.hits += hits
+                if (seen > appAcc.lastSeen) appAcc.lastSeen = seen
+                if (isProxy) appAcc.isProxy = true
+                if (dom.isNotBlank()) appAcc.domains.add(dom)
+                appAcc.endpoints.add("$dstIp:$dstPort")
+
+                val key = when (groupBy) {
+                    "app" -> app
+                    "endpoint" -> "$rMac|$dstIp|$dstPort|$proto"
+                    else -> if (dom.isNotBlank()) "D|$dom|$app" else "I|$dstIp|$dstPort|$proto|$app"
+                }
+                val gAcc = groupMap.getOrPut(key) {
+                    FlowAcc(
+                        appName = app,
+                        domain = dom,
+                        dstIp = dstIp,
+                        dstPort = dstPort,
+                        proto = proto,
+                        mac = rMac
+                    )
+                }
+                gAcc.tx += tx
+                gAcc.rx += rx
+                gAcc.hits += hits
+                if (seen > gAcc.lastSeen) gAcc.lastSeen = seen
+                if (isProxy) gAcc.isProxy = true
+                if (dom.isNotBlank()) gAcc.domains.add(dom)
+                gAcc.endpoints.add("$dstIp:$dstPort")
+            }
+        }
+
+        val appsArr = JSONArray()
+        for (a in appMap.values.sortedByDescending { it.tx + it.rx }.take(20)) {
+            val topDomArr = JSONArray()
+            for (d in a.domains.take(4)) topDomArr.put(d)
+            appsArr.put(
+                JSONObject()
+                    .put("appName", a.appName)
+                    .put("txBytes", a.tx)
+                    .put("rxBytes", a.rx)
+                    .put("totalBytes", a.tx + a.rx)
+                    .put("isProxySuspect", a.isProxy)
+                    .put("domainsCount", a.domains.size)
+                    .put("endpointsCount", a.endpoints.size)
+                    .put("topDomains", topDomArr)
+            )
+        }
+
+        val itemsArr = JSONArray()
+        for (it in groupMap.values.sortedByDescending { it.tx + it.rx }.take(120)) {
+            val domPreview = when {
+                groupBy == "app" -> it.domains.take(3).joinToString(", ")
+                else -> it.domain
+            }
+            itemsArr.put(
+                JSONObject()
+                    .put("appName", it.appName)
+                    .put("domain", domPreview)
+                    .put("dstIp", if (groupBy == "app" && it.endpoints.size > 1) "${it.endpoints.size} 个目标" else it.dstIp)
+                    .put("dstPort", if (groupBy == "app" && it.endpoints.size > 1) 0 else it.dstPort)
+                    .put("proto", if (groupBy == "app") "" else it.proto)
+                    .put("mac", if (groupBy == "endpoint") it.mac else "")
+                    .put("isProxySuspect", it.isProxy)
+                    .put("txBytes", it.tx)
+                    .put("rxBytes", it.rx)
+                    .put("totalBytes", it.tx + it.rx)
+                    .put("hits", it.hits)
+                    .put("domainsCount", it.domains.size)
+                    .put("endpointsCount", it.endpoints.size)
+                    .put("lastSeen", it.lastSeen)
+            )
+        }
+
+        return JSONObject()
+            .put("hasFlowData", lastFlowTs > 0L)
+            .put("lastFlowTs", lastFlowTs)
+            .put("groupBy", groupBy)
+            .put("mac", normMac ?: "")
+            .put("totalTxBytes", grandTx)
+            .put("totalRxBytes", grandRx)
+            .put("totalBytes", grandTx + grandRx)
+            .put("proxyTxBytes", proxyTx)
+            .put("proxyRxBytes", proxyRx)
+            .put("proxyTotalBytes", proxyTx + proxyRx)
+            .put("devices", devicesArr)
+            .put("apps", appsArr)
+            .put("items", itemsArr)
     }
 
     fun queryRangeTraffic(startMs: Long, endMs: Long, liveDevices: Map<String, JSONObject>): JSONObject {

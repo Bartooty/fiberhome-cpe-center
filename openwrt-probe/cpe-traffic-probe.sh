@@ -103,6 +103,217 @@ sanitize_json_str() {
     printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-48
 }
 
+sanitize_domain() {
+    printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | tr 'A-Z' 'a-z' | cut -c1-96
+}
+
+enable_conntrack_acct() {
+    if command -v sysctl >/dev/null 2>&1; then
+        sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1 || true
+    fi
+    if [ -w /proc/sys/net/netfilter/nf_conntrack_acct ]; then
+        echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null || true
+    fi
+}
+
+DNS_CACHE_FILE="/tmp/.cpe_dns_map"
+CT_PREV_FILE="/tmp/.cpe_ct_prev"
+CT_CUR_FILE="/tmp/.cpe_ct_cur"
+
+update_dns_cache() {
+    dns_src=""
+    if command -v logread >/dev/null 2>&1; then
+        dns_src="$(logread -e dnsmasq 2>/dev/null)"
+        [ -z "$dns_src" ] && dns_src="$(logread 2>/dev/null | grep 'dnsmasq')"
+    fi
+    [ -z "$dns_src" ] && return 0
+    {
+        [ -f "$DNS_CACHE_FILE" ] && cat "$DNS_CACHE_FILE"
+        printf '%s\n' "$dns_src" | awk '
+            function is_ip(s) {
+                return (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || s ~ /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/)
+            }
+            function root_of(d,    seen) {
+                while (d in cname_parent && !(d in seen)) {
+                    seen[d] = 1
+                    d = cname_parent[d]
+                }
+                return d
+            }
+            /query\[A(AAA)?\]/ {
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^query\[A(AAA)?\]$/ && (i + 1) <= NF) {
+                        q = tolower($(i + 1))
+                        gsub(/[^a-z0-9._-]/, "", q)
+                        last_q = q
+                        pending_cname = ""
+                        break
+                    }
+                }
+            }
+            /(reply|cached) / {
+                kind = ""
+                dom = ""
+                tgt = ""
+                for (i = 1; i <= NF; i++) {
+                    if (($i == "reply" || $i == "cached") && (i + 3) <= NF && $(i + 2) == "is") {
+                        kind = $i
+                        dom = tolower($(i + 1))
+                        tgt = tolower($(i + 3))
+                        break
+                    }
+                }
+                if (dom == "" || tgt == "") next
+                if (tgt == "<cname>") {
+                    if (kind == "reply" || kind == "cached") {
+                        gsub(/[^a-z0-9._-]/, "", dom)
+                        if (dom != "" && dom ~ /\./) {
+                            if (pending_cname == "") pending_cname = dom
+                            if (last_q != "" && pending_cname == "") pending_cname = last_q
+                        }
+                    }
+                    next
+                }
+                if (tgt ~ /^</ || tgt == "nodata" || tgt == "nxdomain" || tgt == "nodata-ipv4" || tgt == "nodata-ipv6") {
+                    pending_cname = ""
+                    next
+                }
+                gsub(/[^a-z0-9._-]/, "", dom)
+                gsub(/[^a-z0-9.:_-]/, "", tgt)
+                if (dom == "" || tgt == "") next
+                if (is_ip(tgt)) {
+                    if (kind == "cached") {
+                        pending_cname = ""
+                        orig = root_of(dom)
+                    } else {
+                        orig = (pending_cname != "" && dom != pending_cname) ? pending_cname : root_of(dom)
+                    }
+                    if (orig != "" && orig ~ /\./) {
+                        print tgt " " substr(orig, 1, 96)
+                    }
+                } else if (tgt ~ /\./) {
+                    if (!(dom in cname_parent)) cname_parent[tgt] = dom
+                    else cname_parent[tgt] = root_of(dom)
+                    pending_cname = root_of(dom)
+                }
+            }
+        '
+    } 2>/dev/null | awk '{m[$1]=$2} END {for (ip in m) print ip " " m[ip]}' | tail -n 2000 > "${DNS_CACHE_FILE}.tmp"
+    [ -s "${DNS_CACHE_FILE}.tmp" ] && mv "${DNS_CACHE_FILE}.tmp" "$DNS_CACHE_FILE" || rm -f "${DNS_CACHE_FILE}.tmp"
+}
+
+collect_flow_deltas_json() {
+    ct_file=""
+    if [ -r /proc/net/nf_conntrack ]; then
+        ct_file="/proc/net/nf_conntrack"
+    elif command -v conntrack >/dev/null 2>&1; then
+        conntrack -L > /tmp/.cpe_ct_raw 2>/dev/null || true
+        [ -s /tmp/.cpe_ct_raw ] && ct_file="/tmp/.cpe_ct_raw"
+    fi
+    if [ -z "$ct_file" ]; then
+        printf '[]'
+        return 0
+    fi
+
+    : > /tmp/.cpe_ip2mac
+    if [ -s /tmp/.cpe_clients ]; then
+        awk '{if($1!="" && $2!="") print $2" "$1}' /tmp/.cpe_clients >> /tmp/.cpe_ip2mac
+    fi
+    if [ -s /tmp/.cpe_arp6 ]; then
+        awk '{if($1!="" && $2!="") print $2" "$1}' /tmp/.cpe_arp6 >> /tmp/.cpe_ip2mac
+    fi
+    [ -f "$CT_PREV_FILE" ] || : > "$CT_PREV_FILE"
+    [ -f "$DNS_CACHE_FILE" ] || : > "$DNS_CACHE_FILE"
+
+    awk -v prev_f="$CT_PREV_FILE" -v cur_f="$CT_CUR_FILE" -v ipm_f="$DNS_CACHE_FILE" -v clients_f="/tmp/.cpe_ip2mac" '
+        function is_private(ip) {
+            if (ip ~ /^192\.168\./ || ip ~ /^10\./ || ip ~ /^127\./ || ip ~ /^224\./ || ip ~ /^239\./ || ip ~ /^255\./) return 1
+            if (ip ~ /^172\.(1[6-9]|2[0-9]|3[0-1])\./) return 1
+            lip = tolower(ip)
+            if (lip ~ /^fe80:/ || lip ~ /^ff/ || lip ~ /^fc/ || lip ~ /^fd/ || lip == "::1") return 1
+            return 0
+        }
+        BEGIN {
+            while ((getline line < clients_f) > 0) {
+                split(line, a, " ")
+                if (a[1] != "" && a[2] != "") ip2mac[tolower(a[1])] = a[2]
+            }
+            close(clients_f)
+            while ((getline line < ipm_f) > 0) {
+                split(line, a, " ")
+                if (a[1] != "" && a[2] != "") ip2dom[tolower(a[1])] = a[2]
+            }
+            close(ipm_f)
+            while ((getline line < prev_f) > 0) {
+                split(line, a, " ")
+                if (a[1] != "") {
+                    prev_tx[a[1]] = a[2] + 0
+                    prev_rx[a[1]] = a[3] + 0
+                }
+            }
+            close(prev_f)
+        }
+        {
+            proto = ""
+            if ($1 == "ipv4" || $1 == "ipv6") proto = tolower($3)
+            else proto = tolower($1)
+            if (proto != "tcp" && proto != "udp" && proto != "icmp" && proto != "icmpv6") next
+
+            src=""; dst=""; sport="0"; dport="0"; b_tx=0; b_rx=0; b_cnt=0; s_cnt=0; d_cnt=0; sp_cnt=0; dp_cnt=0
+            for (i = 1; i <= NF; i++) {
+                if (substr($i, 1, 4) == "src=" && s_cnt == 0) { src = tolower(substr($i, 5)); s_cnt = 1 }
+                else if (substr($i, 1, 4) == "dst=" && d_cnt == 0) { dst = tolower(substr($i, 5)); d_cnt = 1 }
+                else if (substr($i, 1, 6) == "sport=" && sp_cnt == 0) { sport = substr($i, 7); sp_cnt = 1 }
+                else if (substr($i, 1, 6) == "dport=" && dp_cnt == 0) { dport = substr($i, 7); dp_cnt = 1 }
+                else if (substr($i, 1, 6) == "bytes=") {
+                    b_cnt++
+                    val = substr($i, 7) + 0
+                    if (b_cnt == 1) b_tx = val
+                    else if (b_cnt == 2) b_rx = val
+                }
+            }
+            if (src == "" || dst == "" || b_cnt == 0) next
+            if (!(src in ip2mac)) next
+            if (is_private(dst)) next
+
+            key = proto "|" src "|" sport "|" dst "|" dport
+            print key, b_tx, b_rx > cur_f
+
+            dtx = (key in prev_tx && b_tx >= prev_tx[key]) ? (b_tx - prev_tx[key]) : b_tx
+            drx = (key in prev_rx && b_rx >= prev_rx[key]) ? (b_rx - prev_rx[key]) : b_rx
+            if (dtx <= 0 && drx <= 0) next
+
+            mac = ip2mac[src]
+            agg = mac "|" dst "|" dport "|" proto
+            agg_tx[agg] += dtx
+            agg_rx[agg] += drx
+            agg_mac[agg] = mac
+            agg_dst[agg] = dst
+            agg_port[agg] = dport + 0
+            agg_proto[agg] = proto
+        }
+        END {
+            close(cur_f)
+            for (k in agg_tx) {
+                tot = agg_tx[k] + agg_rx[k]
+                dom = (agg_dst[k] in ip2dom) ? ip2dom[agg_dst[k]] : ""
+                gsub(/[^A-Za-z0-9._-]/, "", dom)
+                printf "%d\t%s\t%s\t%d\t%s\t%s\t%.0f\t%.0f\n", tot, agg_mac[k], agg_dst[k], agg_port[k], agg_proto[k], dom, agg_tx[k], agg_rx[k]
+            }
+        }
+    ' "$ct_file" 2>/dev/null | sort -rn | head -n 80 | awk -F'\t' '
+        BEGIN { printf "["; first = 1 }
+        NF >= 8 {
+            if (!first) printf ","
+            first = 0
+            printf "{\"mac\":\"%s\",\"dst_ip\":\"%s\",\"dst_port\":%d,\"proto\":\"%s\",\"domain\":\"%s\",\"tx_bytes\":%.0f,\"rx_bytes\":%.0f}", $2, $3, $4, $5, $6, $7, $8
+        }
+        END { printf "]" }
+    '
+    [ -f "$CT_CUR_FILE" ] && mv "$CT_CUR_FILE" "$CT_PREV_FILE" || : > "$CT_PREV_FILE"
+    rm -f /tmp/.cpe_ct_raw /tmp/.cpe_ip2mac
+}
+
 discover_clients() {
     # Collect IPv4 neighbors strictly on LAN_IF (exclude WAN gateway!)
     awk -v iface="$LAN_IF" 'NR>1 && $6==iface && $4!="00:00:00:00:00:00" {print toupper($4)" "$1}' /proc/net/arp 2>/dev/null | sort -u > /tmp/.cpe_arp
@@ -148,8 +359,11 @@ build_json_nft() {
 
     tx_dump="$(nft list chain $NFT_TABLE ip_tx 2>/dev/null)"
     rx_dump="$(nft list chain $NFT_TABLE ip_rx 2>/dev/null)"
+    update_dns_cache
+    flows_json="$(collect_flow_deltas_json)"
+    [ -z "$flows_json" ] && flows_json="[]"
     first=1
-    printf '{"probe":"openwrt-nft","devices":['
+    printf '{"probe":"openwrt-nft-v2","devices":['
     while read -r mac ip host; do
         [ -z "$mac" ] && continue
         tx="$(sum_nft_bytes "$tx_dump" "$mac")"
@@ -158,7 +372,7 @@ build_json_nft() {
         first=0
         printf '{"mac":"%s","ip":"%s","hostname":"%s","tx_bytes":%s,"rx_bytes":%s}' "$mac" "$ip" "$host" "$tx" "$rx"
     done < /tmp/.cpe_clients
-    printf ']}'
+    printf '],"flows":%s}' "$flows_json"
 }
 
 build_json_iptables() {
@@ -169,8 +383,11 @@ build_json_iptables() {
     done < /tmp/.cpe_clients
     tx_dump="$(iptables -t mangle -L CPE_TX -nvx 2>/dev/null)"
     rx_dump="$(iptables -t mangle -L CPE_RX -nvx 2>/dev/null)"
+    update_dns_cache
+    flows_json="$(collect_flow_deltas_json)"
+    [ -z "$flows_json" ] && flows_json="[]"
     first=1
-    printf '{"probe":"openwrt-iptables","devices":['
+    printf '{"probe":"openwrt-iptables-v2","devices":['
     while read -r mac ip host; do
         [ -z "$mac" ] && continue
         tx="$(printf '%s\n' "$tx_dump" | awk -v s="$ip" '$8==s {sum+=$2} END {print sum+0}')"
@@ -179,7 +396,7 @@ build_json_iptables() {
         first=0
         printf '{"mac":"%s","ip":"%s","hostname":"%s","tx_bytes":%s,"rx_bytes":%s}' "$mac" "$ip" "$host" "$tx" "$rx"
     done < /tmp/.cpe_clients
-    printf ']}'
+    printf '],"flows":%s}' "$flows_json"
 }
 
 post_json() {
@@ -210,6 +427,8 @@ if [ -z "$INGEST_URL" ]; then
     logger -t cpe-probe "Missing ingest URL in $CONFIG_FILE"
     exit 1
 fi
+
+enable_conntrack_acct
 
 BACKEND="iptables"
 if command -v nft >/dev/null 2>&1; then

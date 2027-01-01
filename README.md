@@ -20,7 +20,7 @@
 | **📡 5G 信号 & SIM** | SA/NSA 射频参数（RSRP/RSRQ/SINR/RSSI/PCI/Cell ID/TAC/AMBR）历史趋势、载波聚合（PCC/SCC）、SIM 与 IPv4/IPv6 WAN 信息 |
 | **💬 短信中心** | 会话视图、未读角标、自动已读、收发短信（自动识别 `GSM_UCS2` / `GSM_8BIT` 并校验返回码）、删除会话/单条 |
 | **🛠️ CPE 深度管理** | 5G/4G 制式与 SA/NSA 模式、APN 增删/恢复默认、锁频段/锁小区、Wi-Fi 2.4G/5G/双频合一/访客隔离/Wi-Fi 7 MLO、LED/风扇模式、定时重启（含重复周期）、Ping/Traceroute 诊断 |
-| **⚙️ OpenWrt 探针** | `< 15 KB` 超轻量 POSIX `/bin/sh` 探针，运行期零闪存写入，通过内核 `nftables`（IPv4/IPv6 双栈）精确计费；混合模式断线 60 秒自动回退 CPE 采集 |
+| **⚙️ OpenWrt 探针 & 流向分析** | `< 20 KB` 超轻量 POSIX `/bin/sh` 探针，运行期零闪存写入；`nftables` 双栈精准计费 + **`nf_conntrack_acct` 与内存 `dnsmasq` CNAME 反查**，追踪每台设备的 **Top 域名 / 目标 IP:端口 / 协议 / 软件归属与代理隧道占比**（`v1.0.4`）；混合模式断线 60 秒自动回退 CPE 采集 |
 
 ---
 

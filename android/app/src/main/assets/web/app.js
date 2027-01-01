@@ -33,6 +33,12 @@
     wtM: 0,
     wtS: 0,
     wtInited: false,
+    flowMac: '',
+    flowRange: 'today',
+    flowGroupBy: 'app',
+    flowQuery: '',
+    flowSeq: 0,
+    flowSearchTimer: null,
     diagTimer: null,
     pollTimer: null,
   };
@@ -341,6 +347,7 @@
       api('/api/traffic/wifi-stats').catch(() => ({ ssids: [] })),
       loadTrafficHourly(),
       loadRangeTraffic(),
+      loadTrafficFlows(),
     ]);
 
     const t = data.totals || {};
@@ -641,6 +648,154 @@
     }
   }
 
+  async function loadTrafficFlows() {
+    if (!$('flowTbody')) return;
+    const reqId = ++state.flowSeq;
+    const qs = new URLSearchParams({
+      range: state.flowRange,
+      groupBy: state.flowGroupBy,
+    });
+    if (state.flowMac) qs.set('mac', state.flowMac);
+    if (state.flowQuery) qs.set('q', state.flowQuery);
+    try {
+      const res = await api(`/api/traffic/flows?${qs.toString()}`);
+      if (reqId !== state.flowSeq) return;
+
+      // Sync device selector while preserving current selection
+      const sel = $('flowDevSelect');
+      if (sel) {
+        const cur = state.flowMac;
+        const devs = res.devices || [];
+        let opts = '<option value="">全部设备</option>';
+        for (const d of devs) {
+          const name = d.alias || d.devName || d.hostName || d.mac;
+          opts += `<option value="${esc(d.mac)}">${esc(name)} (${fmtBytes(d.totalBytes || 0)})</option>`;
+        }
+        sel.innerHTML = opts;
+        sel.value = cur;
+        if (sel.value !== cur && cur) {
+          const extra = document.createElement('option');
+          extra.value = cur;
+          extra.textContent = cur;
+          sel.appendChild(extra);
+          sel.value = cur;
+        }
+      }
+
+      const apps = res.apps || [];
+      donutChart(
+        $('chartFlowDonut'),
+        apps.slice(0, 6).map((a) => ({ label: a.appName, value: a.totalBytes }))
+      );
+
+      const tot = Number(res.totalBytes) || 0;
+      const totTx = Number(res.totalTxBytes) || 0;
+      const totRx = Number(res.totalRxBytes) || 0;
+      const proxyTot = Number(res.proxyTotalBytes) || 0;
+      const proxyRx = Number(res.proxyRxBytes) || 0;
+      const proxyPct = tot > 0 ? ((proxyTot / tot) * 100).toFixed(1) : '0.0';
+      const topDl = [...apps].sort((a, b) => (Number(b.rxBytes) || 0) - (Number(a.rxBytes) || 0))[0];
+
+      if (!res.hasFlowData) {
+        $('flowInsightsBox').innerHTML = `
+          <div style="font-weight:700;margin-bottom:6px">尚未收到 OpenWrt 流向数据</div>
+          <div class="card-sub" style="line-height:1.7">
+            请将 TR3000 上的 <code>openwrt-probe</code> 更新并运行 <code>install.sh</code>（自动开启内存 <code>nf_conntrack_acct</code> 与 <code>dnsmasq</code> 查询日志，<b>零闪存写入</b>），几秒后这里就会显示每款软件、精确域名与代理节点流量。
+          </div>`;
+      } else {
+        const topDlHtml = topDl
+          ? `下载头号大户：<b class="c-down">${esc(topDl.appName)}</b>（下载 ${fmtBytes(topDl.rxBytes || 0)}，占总下载 ${totRx > 0 ? ((topDl.rxBytes / totRx) * 100).toFixed(1) : '0.0'}%${topDl.isProxySuspect ? ' · <span class="tag amber">疑似代理/VPN</span>' : ''}）`
+          : '暂无下载大户记录';
+        const proxyWarn = Number(proxyPct) >= 35
+          ? `<span class="tag amber">占比偏高</span> 代理隧道内真实 App 域名在路由器侧不可见，请结合手机代理软件日志或 <b>iPhone 设置 → 隐私与安全性 → App 隐私报告</b> 对照定位。`
+          : '直连流量已自动通过 DNS CNAME 还原真实域名并归类到对应软件/服务。';
+        $('flowInsightsBox').innerHTML = `
+          <div>已追踪总流量：<b>${fmtBytes(tot)}</b>（上传 <span class="c-up">${fmtBytes(totTx)}</span> / 下载 <span class="c-down">${fmtBytes(totRx)}</span>）</div>
+          <div>${topDlHtml}</div>
+          <div>代理/VPN 隧道嫌疑：<b>${fmtBytes(proxyTot)}</b>（占 <b>${proxyPct}%</b>，其中下载 ${fmtBytes(proxyRx)}）</div>
+          <div class="card-sub mt-12" style="line-height:1.55">${proxyWarn}</div>
+          <div class="card-sub" style="margin-top:4px">最近上报：${res.lastFlowTs ? fmtTime(res.lastFlowTs) : '-'}</div>`;
+      }
+
+      // Live flows strip
+      const live = res.liveFlows || [];
+      if (live.length) {
+        $('flowLiveWrap').style.display = 'block';
+        $('flowLiveList').innerHTML = live.slice(0, 10).map((f) => {
+          const lbl = f.domain || `${f.dstIp}:${f.dstPort}`;
+          const cls = f.isProxySuspect ? 'amber' : 'blue';
+          return `<span class="tag ${cls}" title="${esc(f.appName)} · ${esc(f.dstIp)}:${esc(f.dstPort)} ${esc(f.proto)}">${esc(f.appName)} · ${esc(lbl)} ↓${fmtBytes(f.rxBytes)}</span>`;
+        }).join('');
+      } else {
+        $('flowLiveWrap').style.display = 'none';
+      }
+
+      const items = res.items || [];
+      if (!items.length) {
+        $('flowTbody').innerHTML = `<tr><td colspan="7" class="empty">${res.hasFlowData ? '当前筛选条件下暂无流量记录' : '尚未收到 OpenWrt 流向数据（请升级探针至 v2）'}</td></tr>`;
+        $('flowTfoot').innerHTML = '';
+        return;
+      }
+      const denom = Math.max(1, tot);
+      $('flowTbody').innerHTML = items.map((it) => {
+        const pct = Math.min(100, ((Number(it.totalBytes) || 0) / denom) * 100);
+        const txPct = it.totalBytes > 0 ? (it.txBytes / it.totalBytes) * 100 : 0;
+        const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理/隧道嫌疑</span>' : '';
+        const clickable = state.flowGroupBy === 'app';
+        const epText = it.dstPort > 0
+          ? `${it.dstIp}:${it.dstPort}${it.proto ? ' / ' + it.proto.toUpperCase() : ''}`
+          : (it.dstIp || '-');
+        const subText = state.flowGroupBy === 'app'
+          ? (it.domain ? `示例域名: ${it.domain}${it.domainsCount > 3 ? ' ...' : ''}` : `共 ${it.endpointsCount || 0} 个目标 IP`)
+          : (it.domain || '未解析到域名（直连 IP / 加密 DNS）');
+        return `<tr ${clickable ? `style="cursor:pointer" data-drill-app="${esc(it.appName)}"` : ''}>
+          <td><div class="dev-name-cell">
+            <div class="dev-primary">${esc(it.appName)}${proxyTag}</div>
+            <div class="dev-meta">${esc(subText)}</div>
+          </div></td>
+          <td class="dev-meta" style="white-space:nowrap">${esc(epText)}${it.mac ? `<br>${esc(it.mac)}` : ''}</td>
+          <td class="num c-up">${fmtBytes(it.txBytes)}</td>
+          <td class="num c-down">${fmtBytes(it.rxBytes)}</td>
+          <td class="num"><b>${fmtBytes(it.totalBytes)}</b></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="share-bar"><span class="tx" style="width:${txPct.toFixed(1)}%"></span><span class="rx" style="width:${(100 - txPct).toFixed(1)}%"></span></div>
+              <span style="font-size:11.5px;font-variant-numeric:tabular-nums">${pct.toFixed(1)}%</span>
+            </div>
+          </td>
+          <td class="num" style="font-size:11px;color:var(--text-dim)">${it.lastSeen ? esc(new Date(it.lastSeen).toLocaleTimeString('zh-CN', { hour12: false })) : '-'}</td>
+        </tr>`;
+      }).join('');
+
+      if (state.flowGroupBy === 'app') {
+        $('flowTbody').querySelectorAll('[data-drill-app]').forEach((tr) => {
+          tr.onclick = () => {
+            state.flowGroupBy = 'domain';
+            state.flowQuery = tr.dataset.drillApp;
+            $('flowSearch').value = state.flowQuery;
+            document.querySelectorAll('#flowGroupTabs .tab').forEach((t) => {
+              t.classList.toggle('active', t.dataset.fgroup === 'domain');
+            });
+            loadTrafficFlows();
+          };
+        });
+      }
+
+      $('flowTfoot').innerHTML = `<tr class="summary-row">
+        <td>当前筛选合计（Top ${items.length}）</td>
+        <td>-</td>
+        <td class="num c-up">${fmtBytes(totTx)}</td>
+        <td class="num c-down">${fmtBytes(totRx)}</td>
+        <td class="num c-total">${fmtBytes(tot)}</td>
+        <td colspan="2">代理嫌疑 ${proxyPct}%</td>
+      </tr>`;
+    } catch (e) {
+      if (reqId !== state.flowSeq) return;
+      $('flowTbody').innerHTML = `<tr><td colspan="7" class="empty">加载流向分析失败: ${esc(e.message)}</td></tr>`;
+      $('flowTfoot').innerHTML = '';
+    }
+  }
+
   async function loadTrafficHourly(dayStr) {
     const sel = $('tfHourlyHourSelect');
     if (sel && sel.options.length === 0) {
@@ -916,6 +1071,34 @@
     document.querySelectorAll('#dmChartTabs .tab').forEach((t) => {
       t.classList.toggle('active', t.dataset.dmmode === state.modalChartMode);
     });
+    if (state.modalChartMode === 'flows') {
+      $('dmHourlyDate').style.display = 'none';
+      $('dmHourlyTableWrap').style.display = 'none';
+      $('dmChart').style.display = 'none';
+      $('dmFlowWrap').style.display = 'block';
+      const reqMac = state.modalMac;
+      const reqMode = state.modalChartMode;
+      const res = await api(`/api/traffic/flows?mac=${encodeURIComponent(reqMac)}&range=today&groupBy=domain`);
+      if (state.modalMac !== reqMac || state.modalChartMode !== reqMode) return;
+      const items = (res.items || []).slice(0, 30);
+      if (!items.length) {
+        $('dmFlowTbody').innerHTML = `<tr><td colspan="4" class="empty">${res.hasFlowData ? '今日该设备暂无流向记录' : '尚未收到 OpenWrt 流向数据（请安装探针 v2）'}</td></tr>`;
+        return;
+      }
+      $('dmFlowTbody').innerHTML = items.map((it) => {
+        const sub = it.domain || `${it.dstIp}:${it.dstPort}`;
+        const proxyTag = it.isProxySuspect ? ' <span class="tag amber">代理</span>' : '';
+        return `<tr>
+          <td><div class="dev-primary" style="font-size:12px">${esc(it.appName)}${proxyTag}</div><div class="dev-meta">${esc(sub)}</div></td>
+          <td class="num c-up">${fmtBytes(it.txBytes)}</td>
+          <td class="num c-down">${fmtBytes(it.rxBytes)}</td>
+          <td class="num"><b>${fmtBytes(it.totalBytes)}</b></td>
+        </tr>`;
+      }).join('');
+      return;
+    }
+    $('dmChart').style.display = 'block';
+    $('dmFlowWrap').style.display = 'none';
     if (state.modalChartMode === 'daily') {
       $('dmHourlyDate').style.display = 'none';
       $('dmHourlyTableWrap').style.display = 'none';
@@ -1238,6 +1421,34 @@
     $('btnPickStart').onclick = () => openWheelPicker('start');
     $('btnPickEnd').onclick = () => openWheelPicker('end');
     bindAsync($('btnRunRangeQuery'), 'onclick', loadRangeTraffic);
+    $('flowDevSelect').onchange = () => {
+      state.flowMac = $('flowDevSelect').value;
+      loadTrafficFlows();
+    };
+    document.querySelectorAll('#flowRangeTabs .tab').forEach((t) => {
+      t.onclick = () => {
+        document.querySelectorAll('#flowRangeTabs .tab').forEach((x) => x.classList.remove('active'));
+        t.classList.add('active');
+        state.flowRange = t.dataset.frange;
+        loadTrafficFlows();
+      };
+    });
+    document.querySelectorAll('#flowGroupTabs .tab').forEach((t) => {
+      t.onclick = () => {
+        document.querySelectorAll('#flowGroupTabs .tab').forEach((x) => x.classList.remove('active'));
+        t.classList.add('active');
+        state.flowGroupBy = t.dataset.fgroup;
+        loadTrafficFlows();
+      };
+    });
+    $('flowSearch').oninput = () => {
+      if (state.flowSearchTimer) clearTimeout(state.flowSearchTimer);
+      state.flowSearchTimer = setTimeout(() => {
+        state.flowQuery = $('flowSearch').value.trim();
+        loadTrafficFlows();
+      }, 250);
+    };
+    bindAsync($('btnReloadFlows'), 'onclick', loadTrafficFlows);
     document.querySelectorAll('#rqPresets .rq-chip').forEach((chip) => {
       bindAsync(chip, 'onclick', async () => {
         document.querySelectorAll('#rqPresets .rq-chip').forEach((c) => c.classList.remove('active'));

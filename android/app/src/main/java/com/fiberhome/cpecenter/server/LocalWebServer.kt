@@ -187,6 +187,34 @@ class LocalWebServer(
                 jsonResp(Response.Status.OK, db.queryRangeTraffic(startMs, endMs, engine.liveDevices))
             }
 
+            uri == "/api/traffic/flows" -> {
+                val mac = params["mac"]?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                val range = params["range"]?.firstOrNull() ?: "today"
+                val groupBy = params["groupBy"]?.firstOrNull()?.let {
+                    if (it == "app" || it == "endpoint" || it == "domain") it else "domain"
+                } ?: "domain"
+                val q = params["q"]?.firstOrNull()?.trim()
+                val now = System.currentTimeMillis()
+                val (sMs, eMs) = when (range) {
+                    "1h" -> (now - 3_600_000L) to now
+                    "24h" -> (now - 86_400_000L) to now
+                    "7d" -> (now - 7L * 86_400_000L) to now
+                    "custom" -> {
+                        val s = params["startMs"]?.firstOrNull()?.toLongOrNull() ?: (now - 86_400_000L)
+                        val e = params["endMs"]?.firstOrNull()?.toLongOrNull() ?: now
+                        s to e
+                    }
+                    else -> {
+                        val z = java.time.ZoneId.systemDefault()
+                        val startOfDay = java.time.LocalDate.now(z).atStartOfDay(z).toInstant().toEpochMilli()
+                        startOfDay to now
+                    }
+                }
+                val out = db.queryFlows(mac, sMs, eMs, groupBy, q)
+                out.put("liveFlows", engine.getLiveFlowsJson(mac))
+                jsonResp(Response.Status.OK, out)
+            }
+
             uri == "/api/traffic/export.csv" -> {
                 val range = params["range"]?.firstOrNull() ?: "month"
                 val (s, e) = db.resolveDateRange(range, params["start"]?.firstOrNull(), params["end"]?.firstOrNull(), billDay)

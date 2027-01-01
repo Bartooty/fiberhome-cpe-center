@@ -3,6 +3,7 @@ package com.fiberhome.cpecenter.collector
 import com.fiberhome.cpecenter.cpe.CpeAuthException
 import com.fiberhome.cpecenter.cpe.CpeSessionExpiredException
 import com.fiberhome.cpecenter.cpe.FiberHomeApiClient
+import com.fiberhome.cpecenter.db.FlowClassifier
 import com.fiberhome.cpecenter.db.TrafficDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ class TrafficCollectorEngine(
     @Volatile var state: String = "CONNECTING"
     @Volatile var lastSampleTs: Long = 0L
     @Volatile var lastProbeTs: Long = 0L
+    @Volatile var lastFlowTs: Long = 0L
     @Volatile var probePackets: Long = 0L
     @Volatile var unreadSms: Int = 0
     @Volatile var model: String = "LG6151M"
@@ -51,6 +53,7 @@ class TrafficCollectorEngine(
 
     val liveDevices = ConcurrentHashMap<String, JSONObject>()
     private val speedHistory = CopyOnWriteArrayList<JSONObject>()
+    private val recentLiveFlows = CopyOnWriteArrayList<JSONObject>()
 
     private class RawTick(val tsSec: Long, val tx: Double, val rx: Double)
 
@@ -115,6 +118,7 @@ class TrafficCollectorEngine(
         loopJob = scope.launch {
             db.pruneOldMinuteSamples(7)
             db.pruneOldSecondSamples(3)
+            db.pruneOldFlowSamples(7)
             while (isActive) {
                 val mode = db.getSetting("sourceMode", "cpe_api")
                 val pollSec = (db.getSetting("pollIntervalSec", "2").toLongOrNull() ?: 2L).coerceIn(1L, 30L)
@@ -213,6 +217,7 @@ class TrafficCollectorEngine(
             pendingTicks.clear()
             db.pruneOldMinuteSamples(7)
             db.pruneOldSecondSamples(3)
+            db.pruneOldFlowSamples(7)
         }
 
         val ts = api.fetchTrafficStats()
@@ -555,9 +560,78 @@ class TrafficCollectorEngine(
             }
             accepted++
         }
+        val flowsArr = payload.optJSONArray("flows")
+        val flowDeltas = ArrayList<TrafficDatabase.FlowDelta>()
+        val liveList = ArrayList<JSONObject>()
+        if (flowsArr != null && flowsArr.length() > 0) {
+            for (i in 0 until flowsArr.length()) {
+                val f = flowsArr.optJSONObject(i) ?: continue
+                val mac = f.optString("mac").uppercase()
+                val dstIp = f.optString("dst_ip").trim()
+                if (mac.isBlank() || dstIp.isBlank()) continue
+                val dstPort = f.optInt("dst_port", 0)
+                val proto = f.optString("proto", "tcp").lowercase().ifBlank { "tcp" }
+                val domain = f.optString("domain").trim().lowercase()
+                val tx = f.optLong("tx_bytes", 0L).coerceAtLeast(0L)
+                val rx = f.optLong("rx_bytes", 0L).coerceAtLeast(0L)
+                if (tx <= 0L && rx <= 0L) continue
+                val cls = FlowClassifier.classify(domain, dstIp, dstPort, proto)
+                flowDeltas.add(
+                    TrafficDatabase.FlowDelta(
+                        mac = mac,
+                        dstIp = dstIp,
+                        dstPort = dstPort,
+                        proto = proto,
+                        domain = domain,
+                        appName = cls.appName,
+                        isProxySuspect = cls.isProxySuspect,
+                        txBytes = tx,
+                        rxBytes = rx
+                    )
+                )
+                liveList.add(
+                    JSONObject()
+                        .put("mac", mac)
+                        .put("domain", domain)
+                        .put("dstIp", dstIp)
+                        .put("dstPort", dstPort)
+                        .put("proto", proto)
+                        .put("appName", cls.appName)
+                        .put("isProxySuspect", cls.isProxySuspect)
+                        .put("txBytes", tx)
+                        .put("rxBytes", rx)
+                        .put("totalBytes", tx + rx)
+                        .put("ts", now)
+                )
+            }
+            if (flowDeltas.isNotEmpty()) {
+                db.addFlowDeltasBatch(now, flowDeltas)
+                lastFlowTs = now
+                val topLive = liveList.sortedByDescending { it.optLong("totalBytes", 0L) }.take(40)
+                recentLiveFlows.clear()
+                recentLiveFlows.addAll(topLive)
+            }
+        }
+
         lastProbeTs = now
         probePackets++
-        return JSONObject().put("ok", true).put("accepted", accepted).put("ts", now)
+        return JSONObject()
+            .put("ok", true)
+            .put("accepted", accepted)
+            .put("flowsAccepted", flowDeltas.size)
+            .put("ts", now)
+    }
+
+    fun getLiveFlowsJson(mac: String? = null): JSONArray {
+        val arr = JSONArray()
+        val now = System.currentTimeMillis()
+        val norm = mac?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        for (f in recentLiveFlows) {
+            if (now - f.optLong("ts", 0L) > 60_000L) continue
+            if (norm != null && f.optString("mac") != norm) continue
+            arr.put(f)
+        }
+        return arr
     }
 
     private fun checkAlerts(day: String, todayTotal: Long, monthTotal: Long, hosts: List<JSONObject>) {
